@@ -16,8 +16,8 @@ from zoneinfo import ZoneInfo
 from bot.broker.safety import EndpointNotAllowedError, create_trading_client
 from bot.config import AppConfig, Secrets
 from bot.models import TradingSession
-from bot.storage.repository import CalendarRepository
 from bot.retry import call_with_retry
+from bot.storage.repository import CalendarRepository
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,9 @@ class AlpacaMarketCalendar:
         )
         # Alpaca liefert open/close als naive Zeiten in New York
         result = [
-            TradingSession(d.date, d.open.replace(tzinfo=self._tz), d.close.replace(tzinfo=self._tz))
+            TradingSession(
+                d.date, d.open.replace(tzinfo=self._tz), d.close.replace(tzinfo=self._tz)
+            )
             for d in days
             if isinstance(d, Calendar) and start <= d.date <= end
         ]

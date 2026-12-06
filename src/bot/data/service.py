@@ -79,7 +79,9 @@ class DataService:
         """Nach Börsenschluss: Tageskerzen (standardmäßig Full Refresh), Stunden inkrementell."""
         self.sync_calendar()
         for tf in (Timeframe.DAY, Timeframe.HOUR):
-            mode = FetchMode.FULL_REFRESH if self._tf_cfg(tf).full_refresh else FetchMode.INCREMENTAL
+            mode = (
+                FetchMode.FULL_REFRESH if self._tf_cfg(tf).full_refresh else FetchMode.INCREMENTAL
+            )
             self.update_bars(tf, mode, symbols)
         if news:
             self.update_news(symbols, FetchMode.INCREMENTAL)
@@ -121,7 +123,9 @@ class DataService:
             FetchLogEntry(self.job, "calendar", FetchMode.FULL_REFRESH, [], None, start, end)
         )
         try:
-            sessions = self.calendar.sessions(start.astimezone(tz).date(), end.astimezone(tz).date())
+            sessions = self.calendar.sessions(
+                start.astimezone(tz).date(), end.astimezone(tz).date()
+            )
             rows = self.storage.upsert_market_sessions(sessions)
         except Exception as exc:
             self._fail(log_id, "Marktkalender", exc)
@@ -183,12 +187,19 @@ class DataService:
                 self.report.bars_updated += result.updated
                 log.info(
                     "Bars %s [%s] %s: %d neu, %d aktualisiert (%s bis %s)",
-                    timeframe, group_mode, ",".join(chunk), result.inserted, result.updated,
-                    start.date(), end.date(),
+                    timeframe,
+                    group_mode,
+                    ",".join(chunk),
+                    result.inserted,
+                    result.updated,
+                    start.date(),
+                    end.date(),
                 )
                 empty = set(chunk) - {b.symbol for b in bars}
                 if empty and group_mode is not FetchMode.INCREMENTAL:
-                    log.warning("Keine %s-Bars erhalten für: %s", timeframe, ",".join(sorted(empty)))
+                    log.warning(
+                        "Keine %s-Bars erhalten für: %s", timeframe, ",".join(sorted(empty))
+                    )
 
     # ------------------------------------------------------------------ news
 
@@ -196,9 +207,7 @@ class DataService:
         end = self._window_end()
         window_start = end - timedelta(days=self.config.data.news.backfill_days)
         for symbol in symbols:
-            latest = (
-                self.storage.latest_news_ts(symbol) if mode is FetchMode.INCREMENTAL else None
-            )
+            latest = self.storage.latest_news_ts(symbol) if mode is FetchMode.INCREMENTAL else None
             symbol_mode: FetchMode
             if latest is None:
                 symbol_mode = FetchMode.BACKFILL if mode is FetchMode.INCREMENTAL else mode
@@ -221,7 +230,10 @@ class DataService:
             self.report.news_inserted += result.inserted
             self.report.news_updated += result.updated
             log.info(
-                "News %s [%s]: %d neu, %d bekannt", symbol, symbol_mode, result.inserted,
+                "News %s [%s]: %d neu, %d bekannt",
+                symbol,
+                symbol_mode,
+                result.inserted,
                 result.updated,
             )
 
