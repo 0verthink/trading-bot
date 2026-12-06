@@ -1,0 +1,81 @@
+# Konfiguration des Trading-Bots (Datengrundlage).
+# Relative Pfade beziehen sich auf das Verzeichnis dieser Datei.
+
+alpaca:
+  # Datenfeed für Kursdaten: iex (gratis), delayed_sip, sip (kostenpflichtig)
+  feed: iex
+  # Kursbereinigung: raw, split, dividend, all
+  # Achtung: bei split/dividend/all ändert Alpaca rückwirkend die Historie.
+  # Deshalb lädt `bot daily` die Tageskerzen komplett neu (daily.full_refresh).
+  adjustment: all
+  # Trading-Endpoint (wird erst vom späteren Broker genutzt, aktuell nur für den Marktkalender).
+  trading_base_url: https://paper-api.alpaca.markets
+  # Sicherheitsflag: Nur wenn true, ist https://api.alpaca.markets (Live) erlaubt.
+  allow_live: false
+
+market:
+  # Zeitzone für die Marktlogik. Gespeichert wird immer in UTC.
+  timezone: America/New_York
+  # Wie lange nach Börsenschluss `bot fetch` noch Stundenkerzen holt.
+  close_grace_minutes: 15
+  # Marktkalender von Alpaca nutzen (Feiertage, verkürzte Handelstage).
+  use_alpaca_calendar: true
+
+data:
+  daily:
+    backfill_days: 730          # ca. 2 Jahre
+    full_refresh: true          # `bot daily` lädt das komplette Fenster neu (Upsert)
+  hourly:
+    backfill_days: 30
+    full_refresh: false         # inkrementell ab der letzten gespeicherten Kerze
+  news:
+    backfill_days: 30
+  # Wie viele Symbole pro Kurs-Request gebündelt werden
+  bars_batch_size: 25
+  # Optionaler Abstand von "jetzt" für das Ende des Abfragezeitraums.
+  # Nötig z. B. für sip im Gratis-Plan (letzte 15 Minuten gesperrt) -> 16 setzen.
+  end_delay_minutes: 0
+
+storage:
+  backend: sqlite
+  sqlite_path: data/bot.db
+
+logging:
+  dir: logs
+  level: INFO
+
+retry:
+  attempts: 5
+  base_delay_seconds: 5
+  max_delay_seconds: 60
+
+# Watchlist. role: tradable (Standard) oder benchmark.
+# Benchmarks werden gespeichert, aber von Strategien nie gehandelt.
+watchlist:
+  - symbol: AAPL
+  - symbol: MSFT
+  - symbol: NVDA
+  - symbol: AMZN
+  - symbol: GOOGL
+  - symbol: META
+  - symbol: TSLA
+  - symbol: AVGO
+  - symbol: JPM
+  - symbol: V
+  - symbol: MA
+  - symbol: UNH
+  - symbol: LLY
+  - symbol: XOM
+  - symbol: JNJ
+  - symbol: WMT
+  - symbol: PG
+  - symbol: COST
+  - symbol: HD
+  - symbol: NFLX
+  - symbol: AMD
+  - symbol: ORCL
+  - symbol: CRM
+  - symbol: SPY
+    role: benchmark
+  - symbol: QQQ
+    role: benchmark

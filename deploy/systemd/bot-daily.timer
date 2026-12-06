@@ -1,0 +1,14 @@
+[Unit]
+Description=Trading-Bot: einmal täglich nach US-Börsenschluss (17:00 New York)
+
+[Timer]
+# 17:00 New York, eine Stunde nach Schluss, damit Alpaca die Tageskerze finalisiert hat.
+# Zeitzone explizit angegeben (siehe bot-fetch.timer).
+OnCalendar=Mon..Fri *-*-* 17:00:00 America/New_York
+AccuracySec=1min
+# War der Container zur Laufzeit aus, wird der Lauf beim nächsten Start nachgeholt.
+Persistent=true
+Unit=bot-daily.service
+
+[Install]
+WantedBy=timers.target

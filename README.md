@@ -1,0 +1,202 @@
+# Trading-Bot – Datengrundlage
+
+Ruft für eine Watchlist von US-Aktien regelmäßig **Kursdaten** (Tages- und Stundenkerzen) und **News** von Alpaca ab und speichert sie in SQLite. Das ist der erste Baustein eines KI-gestützten Trading-Bots im **Paper Trading**. Orders, Strategien und Agenten gibt es noch nicht, die Struktur dafür ist aber angelegt.
+
+## Überblick
+
+```
+config.yaml                 Watchlist (inkl. Benchmarks), Feed, Zeitfenster, Pfade
+.env                        ALPACA_API_KEY / ALPACA_SECRET_KEY (nie committen)
+src/bot/
+  cli.py                    Einstieg: bot migrate | backfill | fetch | daily | status
+  config.py                 YAML + .env, validiert mit Pydantic
+  models.py                 eigene Modelle (Bar, NewsItem, …), unabhängig vom SDK
+  retry.py                  Backoff mit Jitter (429, 5xx, Netzwerkfehler)
+  data/
+    source.py               Interface MarketDataSource
+    alpaca_source.py        Implementierung mit alpaca-py
+    market_calendar.py      Handelszeiten über den Alpaca-Kalender (Feiertage, kurze Tage)
+    service.py              Abruflogik: backfill / full_refresh / incremental
+  storage/
+    repository.py           Repository-Interfaces (Protocols)
+    sqlite.py               SQLite-Implementierung (Upserts)
+    migrations.py           Runner für versionierte Migrationen (.sql oder .py)
+    sql/sqlite/             001_initial.sql, 002_bars_trade_date.py, 003_market_calendar.sql
+  broker/                   abstraktes Broker-Interface + Paper-only-Sperre
+  strategies/ agents/ risk/ Platzhalter mit README
+deploy/systemd/             Service- und Timer-Units
+tests/                      pytest (API gemockt)
+```
+
+## Setup (lokal)
+
+Voraussetzung: [uv](https://docs.astral.sh/uv/). Python 3.12 installiert uv bei Bedarf selbst (alpaca-py 0.45 braucht mindestens 3.10).
+
+```bash
+uv sync                      # venv + Abhängigkeiten
+cp .env.example .env         # Paper-Keys eintragen (Alpaca Dashboard -> Paper Account -> API Keys)
+uv run bot migrate           # legt data/bot.db an
+uv run bot backfill          # erster Komplett-Load (2 J. Tageskerzen, 30 T. Stunden, 30 T. News)
+uv run bot status            # Überblick
+```
+
+Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
+
+## Befehle
+
+| Befehl | Was passiert | Wann |
+|---|---|---|
+| `bot backfill` | Tageskerzen, Stundenkerzen und News: komplettes Fenster laden (Upsert) | einmalig bzw. manuell |
+| `bot fetch` | Stundenkerzen + News **inkrementell**. Prüft über den Alpaca-Kalender, ob der Markt offen ist (inkl. Feiertagen, verkürzten Tagen und 15 Min. Kulanz nach Schluss). Sonst nur ein `skipped`-Eintrag. `--force` umgeht die Prüfung. | alle 30 Min. während der Handelszeit |
+| `bot daily` | Tageskerzen **Full Refresh** (komplette 2 Jahre neu laden und überschreiben), Stundenkerzen + News inkrementell | täglich nach Börsenschluss |
+| `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
+| `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
+
+Exit-Code 1, wenn ein Abruf fehlgeschlagen ist. Andere Symbole/Batches laufen trotzdem weiter, und systemd zeigt den Lauf als fehlgeschlagen an.
+
+## Datenmodell
+
+Alle Zeitstempel werden in **UTC** gespeichert (`YYYY-MM-DDTHH:MM:SSZ`). Für die Marktlogik gilt `America/New_York`.
+
+| Tabelle | Schlüssel | Inhalt |
+|---|---|---|
+| `bars` | `(symbol, timeframe, ts)` | OHLCV, trade_count, vwap, feed, adjustment, fetched_at, **trade_date** |
+| `news` | `id` (Alpaca-News-ID) | created_at, updated_at, headline, summary, author, source, url |
+| `news_symbols` | `(news_id, symbol)` | Zuordnung News ↔ Symbole |
+| `market_calendar` | `trade_date` | reguläre Eröffnung/Schluss in UTC (aus Alpaca, inkl. verkürzter Tage) |
+| `fetch_log` | `id` | job, kind (`bars`/`news`/`calendar`), timeframe, **mode** (`backfill`/`full_refresh`/`incremental`), Symbole, Zeitraum, Status (`ok`/`error`/`skipped`), Zeilen, Fehlertext |
+| `schema_version` | `version` | angewendete Migrationen |
+
+### Handelstag: `trade_date`
+
+`bars.trade_date` ist der Handelstag in **America/New_York** (`YYYY-MM-DD`, in Postgres später `DATE`). **Für Auswertungen nach Tagen immer `trade_date` verwenden, nicht den UTC-Zeitstempel.** Eine Tageskerze ist auf Mitternacht New York datiert (Winter `05:00Z`, Sommer `04:00Z`). Eine nachbörsliche Stundenkerze um 19:00 ET liegt in UTC schon auf dem Folgetag (`00:00Z`). Die Spalte wird für alle Timeframes befüllt.
+
+### Handelsphase: View `bars_with_session`
+
+Der View `bars_with_session` enthält alle Spalten von `bars` plus `session` und `is_regular_hours` (nur für Stundenkerzen, sonst `NULL`). Grundlage ist der gespeicherte Alpaca-Kalender. Dadurch werden verkürzte Handelstage richtig eingeordnet, etwa der Schluss um 13:00 nach Thanksgiving.
+
+| `session` | Bedeutung |
+|---|---|
+| `pre` | Kerze endet vor oder genau mit der Eröffnung |
+| `regular` | Kerze liegt vollständig in der regulären Handelszeit (`is_regular_hours = 1`) |
+| `post` | Kerze beginnt mit oder nach dem Schluss |
+| `mixed` | Kerze überlappt Eröffnung oder Schluss. Bei 1h-Kerzen ist das immer die 09:00-ET-Kerze (09:00–10:00 enthält die Eröffnung 09:30). |
+| `unknown` | für diesen Handelstag kein Kalendereintrag (wird beim nächsten Lauf ergänzt) |
+
+Jeder Lauf schreibt den Kalender für das 30-Tage-Fenster neu (`fetch_log.kind = 'calendar'`). Einen Mo–Fr-Fallback gibt es hier bewusst nicht, damit nie geratene Zeiten in der DB landen.
+
+Beispiele:
+
+```sql
+-- Tagesschlusskurse nach Handelstag
+SELECT trade_date, close FROM bars WHERE symbol = 'AAPL' AND timeframe = '1Day' ORDER BY trade_date DESC LIMIT 5;
+-- Nur reguläre Handelszeit
+SELECT trade_date, ts, close FROM bars_with_session WHERE symbol = 'AAPL' AND session = 'regular';
+-- Letzte Abrufe
+SELECT started_at, job, kind, timeframe, mode, status, rows, error FROM fetch_log ORDER BY id DESC LIMIT 20;
+-- News zu NVDA
+SELECT n.created_at, n.headline FROM news n JOIN news_symbols s ON s.news_id = n.id
+WHERE s.symbol = 'NVDA' ORDER BY n.created_at DESC LIMIT 10;
+```
+
+### Warum ein täglicher Full Refresh?
+
+Mit `adjustment: all` (bzw. `split`/`dividend`) bereinigt Alpaca bei jedem Split oder jeder Dividende **die komplette Historie**. Würde man nur ab `MAX(ts)` nachladen, lägen alte unbereinigte und neue bereinigte Kurse gemischt in der DB. Deshalb lädt `bot daily` die Tageskerzen jedes Mal komplett neu und überschreibt sie per Upsert. Bei 25 Symbolen und 2 Jahren sind das nur wenige Requests. Im `fetch_log` steht dafür `mode = full_refresh`.
+
+Stundenkerzen laden inkrementell (`data.hourly.full_refresh: false`). Hinweis: Splittet ein Wert, sind auch die Stundenkerzen der letzten 30 Tage betroffen. Wer das vermeiden will, setzt `data.hourly.full_refresh: true` (ca. 25 × 30 Tage Stundenkerzen, ebenfalls nur wenige Requests).
+
+### Inkrementelle Logik
+
+Pro Symbol und Timeframe wird ab der letzten gespeicherten Kerze **minus eine Kerze** geladen. Die Überlappung korrigiert eine Kerze, die beim letzten Lauf noch nicht fertig war. Symbole ohne Daten bekommen automatisch einen Backfill. Bei News wird ab der jüngsten gespeicherten News des Symbols minus 1 Stunde geladen. Duplikate verhindert der Primärschlüssel auf der News-ID.
+
+## Konfiguration
+
+Siehe Kommentare in `config.yaml`. Die wichtigsten Punkte:
+
+- `watchlist`: Einträge mit `role: benchmark` (SPY, QQQ) werden geladen, stehen aber **nicht** in `AppConfig.tradable_symbols`. Strategien dürfen nur diese Liste handeln.
+- `alpaca.feed`: `iex` (gratis) | `delayed_sip` | `sip`. Bei `sip` im Gratis-Plan `data.end_delay_minutes: 16` setzen.
+- `alpaca.adjustment`: `raw` | `split` | `dividend` | `all`.
+- `alpaca.trading_base_url` / `alpaca.allow_live`: siehe Sicherheit.
+
+## Sicherheit: nur Paper Trading
+
+`bot.broker.safety.create_trading_client()` ist der einzige Weg zu einem Alpaca-`TradingClient`. Aktuell nutzt ihn nur der Marktkalender.
+
+- `https://paper-api.alpaca.markets` → erlaubt
+- `https://api.alpaca.markets` → `LiveTradingNotAllowedError`, solange `alpaca.allow_live: false`
+- jede andere URL → `EndpointNotAllowedError`
+
+Diese Fehler werden nie still abgefangen, auch nicht vom Kalender-Fallback. Die Regeln sind durch Tests abgesichert.
+
+## Betrieb im Debian-LXC (Proxmox)
+
+```bash
+# als root im Container
+apt install -y curl git tzdata ca-certificates
+useradd --system --create-home --home-dir /home/bot --shell /usr/sbin/nologin bot
+mkdir -p /opt/trading-bot && chown bot:bot /opt/trading-bot
+
+# als bot
+sudo -u bot -s /bin/bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone <repo> /opt/trading-bot && cd /opt/trading-bot
+~/.local/bin/uv sync --frozen --no-dev
+cp .env.example .env && chmod 600 .env && $EDITOR .env
+.venv/bin/bot backfill
+
+# als root: Units installieren
+cp /opt/trading-bot/deploy/systemd/bot-*.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now bot-fetch.timer bot-daily.timer
+systemctl list-timers 'bot-*'
+journalctl -u bot-fetch.service -f
+```
+
+Die Units starten direkt `.venv/bin/bot`. uv braucht zur Laufzeit also kein Netz. Nach einem Update: `git pull && uv sync --frozen --no-dev`.
+
+### Timer und Zeitzonen
+
+Die Timer stehen **explizit in `America/New_York`** (`OnCalendar=Mon..Fri *-*-* 09:30:00 America/New_York`), nicht in der lokalen Zeit des Containers. USA und Europa stellen an unterschiedlichen Tagen auf Sommer- bzw. Winterzeit um (USA: 2. Sonntag im März / 1. Sonntag im November; EU: letzter Sonntag im März / Oktober). Mit lokalen Zeiten lägen die Läufe sonst zweimal im Jahr für einige Wochen eine Stunde daneben.
+
+- **Unterstützung:** Zeitzonen-Suffixe in `OnCalendar=` (IANA-Namen wie `America/New_York`) beschreibt `systemd.time(7)` u. a. für systemd 257. Debian 13 „Trixie“ bringt systemd 257 mit, Debian 12 „Bookworm“ systemd 252. Die Funktion gibt es schon deutlich länger (vermutlich seit v235, laut Manpage nicht belegt), also sollten beide passen. Sicherheitshalber im Container prüfen:
+  ```bash
+  systemctl --version | head -1
+  systemd-analyze calendar --iterations=4 'Mon..Fri *-*-* 09:30:00 America/New_York'
+  ```
+  Die Ausgabe muss die nächsten Läufe in New-York-Zeit und in Lokalzeit zeigen. Eine Fehlermeldung bedeutet: zu altes systemd oder fehlendes `tzdata`.
+- **tzdata** muss installiert sein (`/usr/share/zoneinfo/America/New_York`). In minimalen LXC-Templates ggf. `apt install tzdata`.
+- **Zeitplan:** `bot-fetch.timer` läuft Mo–Fr 09:30, 10:00 … 15:30, 16:00 New York. `bot-daily.timer` läuft Mo–Fr 17:00 New York und holt verpasste Läufe nach (`Persistent=true`).
+- Feiertage und verkürzte Handelstage filtert `bot fetch` über den Alpaca-Kalender. Ist der Kalender nicht erreichbar, gilt als Fallback Mo–Fr 09:30–16:00.
+
+## Entwicklung
+
+```bash
+uv run pytest            # Tests (Alpaca wird gemockt, keine Keys nötig)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy src
+```
+
+### Migrationen
+
+Dateien unter `src/bot/storage/sql/sqlite/` mit dem Schema `NNN_name.sql` oder `NNN_name.py`. Eine Python-Migration definiert `upgrade(conn)`, für Datenumwandlungen, die in SQL nicht sauber gehen (z. B. Zeitzonen). Jede Migration läuft atomar in einer Transaktion. Angewendet wird automatisch beim Öffnen der DB oder mit `bot migrate`. Bereits angewendete Migrationen nie ändern, sondern immer eine neue anlegen.
+
+### Später auf Postgres wechseln
+
+1. `storage/postgres.py` mit denselben Methoden wie `SQLiteStorage` (Protocols in `storage/repository.py`). Die Upsert-Syntax `ON CONFLICT … DO UPDATE` ist in Postgres identisch.
+2. Migrationen unter `storage/sql/postgres/` ablegen (`trade_date` als `DATE`, im View `ts + interval '1 hour'`).
+3. `storage.backend: postgres` in `open_storage()` auswerten.
+
+## Hinweise zu alpaca-py (geprüft gegen v0.45.0)
+
+- Bars und News paginiert das SDK automatisch (`next_page_token`).
+- Das SDK wiederholt nur HTTP 429/504, maximal 3× mit festen 3 s Pause. `bot.retry` legt exponentiellen Backoff darüber (auch für 5xx und Verbindungsfehler).
+- News werden ohne Volltext (`include_content=False`) geladen. Gespeichert werden Headline, Summary und URL.
+
+## Nächste Schritte
+
+Vorgemerkt, **noch nicht umgesetzt**:
+
+- **Zweite News-Quelle: SEC EDGAR.** Pflichtmeldungen der Watchlist-Unternehmen: 8-K (wesentliche Ereignisse), 10-Q (Quartalsbericht), 10-K (Jahresbericht).
+  - Hintergrund: Die Alpaca News API liefert aktuell nur eine Quelle (`fiscal.ai`) mit genau einem Symbol pro Meldung (Stand Testlauf 12/2026).
+  - Ideen: Zuordnung über die CIK (Ticker→CIK-Mapping der SEC), eigene Tabelle `filings`, oder Integration in `news` mit `source = 'sec-edgar'`.
+  - Rahmenbedingungen: SEC Fair-Access-Regeln beachten (User-Agent mit Kontaktangabe, höchstens 10 Requests/s). ETFs wie SPY/QQQ haben keine 8-K/10-Q/10-K und fallen dabei weg.

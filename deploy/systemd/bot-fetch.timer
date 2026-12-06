@@ -1,0 +1,20 @@
+[Unit]
+Description=Trading-Bot: alle 30 Min. während der US-Handelszeit (09:30–16:00 New York)
+
+[Timer]
+# Zeiten explizit in America/New_York – unabhängig von der Zeitzone des Containers.
+# So bleiben die Läufe auch in den Wochen korrekt, in denen USA und Europa unterschiedlich
+# auf Sommer-/Winterzeit umgestellt haben. Benötigt tzdata im Container.
+# Prüfen mit: systemd-analyze calendar --iterations=5 'Mon..Fri *-*-* 10..15:00,30:00 America/New_York'
+OnCalendar=Mon..Fri *-*-* 09:30:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 10..15:00,30:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 16:00:00 America/New_York
+# Feiertage und verkürzte Handelstage erkennt `bot fetch` selbst über den Alpaca-Kalender
+# (schreibt dann einen "skipped"-Eintrag ins fetch_log).
+AccuracySec=30s
+# Verpasste Intraday-Läufe nicht nachholen – der nächste reguläre Lauf lädt inkrementell nach.
+Persistent=false
+Unit=bot-fetch.service
+
+[Install]
+WantedBy=timers.target

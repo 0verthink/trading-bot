@@ -1,0 +1,21 @@
+[Unit]
+Description=Trading-Bot: Intraday-Abruf (Stundenkerzen + News)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=bot
+Group=bot
+WorkingDirectory=/opt/trading-bot
+# venv wird beim Deploy mit `uv sync --frozen --no-dev` erzeugt -> kein Netzwerkzugriff von uv zur Laufzeit
+ExecStart=/opt/trading-bot/.venv/bin/bot fetch
+TimeoutStartSec=15min
+
+# Härtung
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# read-only statt true: das venv verlinkt auf das von uv verwaltete Python unter ~/.local/share/uv
+ProtectHome=read-only
+ReadWritePaths=/opt/trading-bot/data /opt/trading-bot/logs
