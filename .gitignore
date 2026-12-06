@@ -4,12 +4,12 @@
 !.env.example
 
 # Laufzeitdaten
-data/
+/data/
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
-logs/
+/logs/
 *.log
 
 # Python / Tools
