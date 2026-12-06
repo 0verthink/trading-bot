@@ -1,0 +1,12 @@
+[Unit]
+Description=Trading-Bot: tägliche DB-Sicherung (18:00 New York, nach dem Tages-Update)
+
+[Timer]
+OnCalendar=*-*-* 18:00:00 America/New_York
+AccuracySec=5min
+# War der Container aus, wird die Sicherung beim nächsten Start nachgeholt.
+Persistent=true
+Unit=bot-backup.service
+
+[Install]
+WantedBy=timers.target

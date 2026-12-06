@@ -61,6 +61,17 @@ class SQLiteStorage:
     def close(self) -> None:
         self.conn.close()
 
+    def backup_to(self, target: Path) -> None:
+        """Konsistenter Snapshot über die SQLite-Backup-API (auch während Schreibzugriffen)."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        dest = sqlite3.connect(str(tmp))
+        try:
+            self.conn.backup(dest)
+        finally:
+            dest.close()
+        tmp.replace(target)  # atomar: nie eine halbe Sicherung unter dem finalen Namen
+
     # ------------------------------------------------------------------ bars
 
     def upsert_bars(self, bars: Sequence[Bar], *, feed: str, adjustment: str) -> UpsertResult:

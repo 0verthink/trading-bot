@@ -5,6 +5,7 @@ backfill  Komplett-Load: Tageskerzen (2 J.), Stundenkerzen (30 T.), News (30 T.)
 fetch     Intraday: Stundenkerzen + News inkrementell, nur während der Handelszeit
 daily     Nach Börsenschluss: Tageskerzen Full Refresh, Stunden + News inkrementell
 status    Überblick über den Datenbestand und die letzten Abrufe
+backup    Konsistente Sicherung der DB nach <db-Ordner>/backups (behält die letzten 14)
 """
 
 from __future__ import annotations
@@ -33,6 +34,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
     sub.add_parser("migrate", help="Datenbank-Migrationen anwenden")
     sub.add_parser("status", help="Datenbestand anzeigen")
+    backup = sub.add_parser("backup", help="Konsistente Sicherung der Datenbank")
+    backup.add_argument(
+        "--dir", type=Path, default=None, help="Zielverzeichnis (Standard: <db-Ordner>/backups)"
+    )
+    backup.add_argument("--keep", type=int, default=14, help="Anzahl aufzubewahrender Sicherungen")
 
     for name, help_text in (
         ("backfill", "Komplettes Zeitfenster laden (Upsert)"),
@@ -117,6 +123,23 @@ def _run_data_job(args: argparse.Namespace, config: AppConfig) -> int:
     return 1 if report.failed else 0
 
 
+def _backup(config: AppConfig, target_dir: Path | None, keep: int) -> int:
+    db_path = config.storage.sqlite_path
+    target_dir = target_dir or db_path.parent / "backups"
+    target = target_dir / f"{db_path.stem}-{utcnow():%Y%m%dT%H%M%SZ}.db"
+    storage = open_storage(config.storage, config.market.tz)
+    try:
+        storage.backup_to(target)
+    finally:
+        storage.close()
+    log.info("Sicherung erstellt: %s (%.1f MB)", target, target.stat().st_size / 1e6)
+    old = sorted(target_dir.glob(f"{db_path.stem}-*.db"))[:-keep] if keep > 0 else []
+    for path in old:
+        path.unlink()
+        log.info("Alte Sicherung gelöscht: %s", path.name)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
@@ -126,6 +149,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             open_storage(config.storage, config.market.tz).close()
             log.info("Datenbank aktuell: %s", config.storage.sqlite_path)
             return 0
+        if args.command == "backup":
+            return _backup(config, args.dir, args.keep)
         if args.command == "status":
             storage = open_storage(config.storage, config.market.tz)
             try:

@@ -1,0 +1,21 @@
+[Unit]
+Description=Trading-Bot: Sicherung der Datenbank nach data/backups
+
+[Service]
+Type=oneshot
+User=bot
+Group=bot
+WorkingDirectory=/opt/trading-bot
+Environment=BOT_CONFIG=/opt/trading-bot/config.yaml
+# Neue Dateien (DB, Logs, Sicherungen) nur für bot lesbar
+UMask=0027
+ExecStart=/opt/trading-bot/.venv/bin/bot backup --keep 14
+TimeoutStartSec=15min
+
+# Härtung: Code, venv und Python unter /opt/trading-bot sind root-eigen und read-only;
+# schreiben darf der Dienst nur in data/ (DB + Sicherungen) und logs/.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/trading-bot/data /opt/trading-bot/logs

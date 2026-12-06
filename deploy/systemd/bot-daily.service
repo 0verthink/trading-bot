@@ -1,5 +1,5 @@
 [Unit]
-Description=Trading-Bot: Tages-Update (Tageskerzen Full Refresh, Stunden + News inkrementell)
+Description=Trading-Bot: Tages-Update (Kalender, Tageskerzen Full Refresh, Stunden + News)
 Wants=network-online.target
 After=network-online.target
 
@@ -8,12 +8,16 @@ Type=oneshot
 User=bot
 Group=bot
 WorkingDirectory=/opt/trading-bot
+Environment=BOT_CONFIG=/opt/trading-bot/config.yaml
+# Neue Dateien (DB, Logs, Sicherungen) nur für bot lesbar
+UMask=0027
 ExecStart=/opt/trading-bot/.venv/bin/bot daily
 TimeoutStartSec=30min
 
+# Härtung: Code, venv und Python unter /opt/trading-bot sind root-eigen und read-only;
+# schreiben darf der Dienst nur in data/ (DB + Sicherungen) und logs/.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-# read-only statt true: das venv verlinkt auf das von uv verwaltete Python unter ~/.local/share/uv
-ProtectHome=read-only
+ProtectHome=true
 ReadWritePaths=/opt/trading-bot/data /opt/trading-bot/logs

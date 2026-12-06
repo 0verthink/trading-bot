@@ -51,6 +51,7 @@ Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
 | `bot daily` | Marktkalender aktualisieren, Tageskerzen **Full Refresh** (komplette 2 Jahre neu laden und überschreiben), Stundenkerzen + News inkrementell | täglich nach Börsenschluss |
 | `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
 | `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
+| `bot backup [--keep 14]` | konsistente Sicherung nach `data/backups/` (SQLite-Backup-API), alte Sicherungen rotieren | täglich per Timer |
 
 Exit-Code 1, wenn ein Abruf fehlgeschlagen ist. Andere Symbole/Batches laufen trotzdem weiter, und systemd zeigt den Lauf als fehlgeschlagen an.
 
@@ -138,29 +139,21 @@ Diese Fehler werden nie still abgefangen, auch nicht vom Kalender-Fallback. Die 
 
 ## Betrieb im Debian-LXC (Proxmox)
 
-```bash
-# als root im Container
-apt install -y curl git tzdata ca-certificates
-useradd --system --create-home --home-dir /home/bot --shell /usr/sbin/nologin bot
-mkdir -p /opt/trading-bot && chown bot:bot /opt/trading-bot
+Schritt-für-Schritt-Anleitung: **[deploy/DEPLOY.md](deploy/DEPLOY.md)**. Die Einrichtung erledigt das Skript `deploy/setup-debian.sh`:
+- Systembenutzer `bot` ohne Login
+- Code unter `/opt/trading-bot` (root-eigen)
+- uv und Python 3.12 unter `/opt`
+- `.env` mit `chmod 600`
+- systemd-Units für fetch, daily und backup
+- Wrapper `trading-bot status`
 
-# als bot
-sudo -u bot -s /bin/bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone <repo> /opt/trading-bot && cd /opt/trading-bot
-~/.local/bin/uv sync --frozen --no-dev
-cp .env.example .env && chmod 600 .env && $EDITOR .env
-.venv/bin/bot backfill
+Alle Daten liegen in **`/opt/trading-bot/data`**: die DB plus tägliche konsistente Snapshots in `data/backups/`, erzeugt von `bot backup`. Dieses Verzeichnis sichern.
 
-# als root: Units installieren
-cp /opt/trading-bot/deploy/systemd/bot-*.{service,timer} /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now bot-fetch.timer bot-daily.timer
-systemctl list-timers 'bot-*'
-journalctl -u bot-fetch.service -f
-```
-
-Die Units starten direkt `.venv/bin/bot`. uv braucht zur Laufzeit also kein Netz. Nach einem Update: `git pull && uv sync --frozen --no-dev`.
+| Timer | Zeit (America/New_York) | Befehl |
+|---|---|---|
+| `bot-fetch.timer` | Mo–Fr 09:30, 10:00 … 16:00 | `bot fetch` |
+| `bot-daily.timer` | Mo–Fr 17:00 | `bot daily` |
+| `bot-backup.timer` | täglich 18:00 | `bot backup --keep 14` |
 
 ### Timer und Zeitzonen
 
