@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DEFAULT_CONFIG_PATH = Path("config.yaml")
+PLACEHOLDER_PREFIX = "your-paper"  # Werte aus .env.example
 
 
 class ConfigError(RuntimeError):
@@ -194,5 +195,10 @@ def load_secrets(env_file: Path | None = None) -> Secrets:
         raise ConfigError(
             "ALPACA_API_KEY und ALPACA_SECRET_KEY fehlen. "
             ".env.example nach .env kopieren und Paper-Keys eintragen."
+        )
+    if PLACEHOLDER_PREFIX in key or PLACEHOLDER_PREFIX in secret:
+        raise ConfigError(
+            "In .env stehen noch die Platzhalter aus .env.example. "
+            "Bitte echte Paper-Keys eintragen."
         )
     return Secrets(api_key=key, secret_key=secret)

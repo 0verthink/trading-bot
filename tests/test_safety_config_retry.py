@@ -178,3 +178,17 @@ class HolidayCalendar:
 def test_is_market_open(utc_time: datetime, expected: bool) -> None:
     grace = timedelta(minutes=15)
     assert is_market_open(HolidayCalendar(), utc_time, NY, grace) is expected
+
+
+def test_placeholder_keys_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bot.config import load_secrets
+
+    monkeypatch.delenv("ALPACA_API_KEY", raising=False)
+    monkeypatch.delenv("ALPACA_SECRET_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(
+        (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="Platzhalter"):
+        load_secrets(env)
