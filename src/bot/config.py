@@ -31,11 +31,19 @@ class SymbolRole(StrEnum):
 class WatchlistEntry(_Strict):
     symbol: str
     role: SymbolRole = SymbolRole.TRADABLE
+    # Weitere Ticker, unter denen die News API Meldungen zu diesem Wert führt (z. B. GOOGL -> GOOG).
+    # Gefundene Meldungen werden dem Watchlist-Symbol zugeordnet.
+    news_aliases: list[str] = Field(default_factory=list)
 
     @field_validator("symbol")
     @classmethod
     def _upper(cls, v: str) -> str:
         return v.strip().upper()
+
+    @field_validator("news_aliases")
+    @classmethod
+    def _upper_aliases(cls, v: list[str]) -> list[str]:
+        return [a.strip().upper() for a in v]
 
 
 class AlpacaConfig(_Strict):
@@ -49,6 +57,8 @@ class MarketConfig(_Strict):
     timezone: str = "America/New_York"
     close_grace_minutes: int = Field(default=15, ge=0)
     use_alpaca_calendar: bool = True
+    # Kalender wird für das Backfill-Fenster plus so viele Tage in die Zukunft gespeichert.
+    calendar_days_ahead: int = Field(default=365, ge=7)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -104,6 +114,16 @@ class AppConfig(_Strict):
             if entry.symbol in seen:
                 raise ValueError(f"Symbol doppelt in der Watchlist: {entry.symbol}")
             seen.add(entry.symbol)
+        aliases: set[str] = set()
+        for entry in self.watchlist:
+            for alias in entry.news_aliases:
+                if alias in seen:
+                    raise ValueError(
+                        f"News-Alias {alias} von {entry.symbol} ist selbst in der Watchlist"
+                    )
+                if alias in aliases:
+                    raise ValueError(f"News-Alias {alias} mehrfach vergeben")
+                aliases.add(alias)
         return self
 
     @property
@@ -115,6 +135,18 @@ class AppConfig(_Strict):
     def tradable_symbols(self) -> list[str]:
         """Nur diese Symbole dürfen Strategien später handeln."""
         return [e.symbol for e in self.watchlist if e.role is SymbolRole.TRADABLE]
+
+    @property
+    def news_alias_map(self) -> dict[str, str]:
+        """Alias -> Watchlist-Symbol, z. B. {"GOOG": "GOOGL"}."""
+        return {a: e.symbol for e in self.watchlist for a in e.news_aliases}
+
+    def news_query_symbols(self, symbol: str) -> list[str]:
+        """Ticker, die für die News eines Watchlist-Symbols abgefragt werden."""
+        for e in self.watchlist:
+            if e.symbol == symbol:
+                return [symbol, *e.news_aliases]
+        return [symbol]
 
     @property
     def benchmark_symbols(self) -> list[str]:

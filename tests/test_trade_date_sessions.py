@@ -164,14 +164,15 @@ def test_is_regular_hours_flag(storage: SQLiteStorage) -> None:
 # ------------------------------------------------------------- calendar sync
 
 
-def test_service_syncs_calendar_for_hourly_window(storage: SQLiteStorage) -> None:
+def test_service_syncs_calendar_backfill_window_plus_year(storage: SQLiteStorage) -> None:
     calendar = FakeCalendar([_session(date(2026, 12, 3)), _session(date(2026, 12, 4))])
     service = DataService(
-        make_config(), FakeSource(), storage, job="fetch", calendar=calendar, clock=lambda: NOW
+        make_config(), FakeSource(), storage, job="daily", calendar=calendar, clock=lambda: NOW
     )
-    service.intraday(["AAPL"], news=False)
+    service.daily(["AAPL"], news=False)
 
-    assert calendar.calls == [(date(2026, 11, 4), date(2026, 12, 4))]
+    # 730 Tage zurück (Tageskerzen-Backfill) bis 365 Tage voraus
+    assert calendar.calls == [(date(2024, 12, 4), date(2027, 12, 4))]
     assert storage.conn.execute("SELECT COUNT(*) FROM market_calendar").fetchone()[0] == 2
     row = storage.conn.execute(
         "SELECT kind, mode, status, rows FROM fetch_log WHERE kind = 'calendar'"
@@ -184,13 +185,21 @@ def test_calendar_failure_is_logged_but_bars_still_load(storage: SQLiteStorage) 
         make_config(),
         FakeSource(),
         storage,
-        job="fetch",
+        job="daily",
         calendar=FakeCalendar([], fail=True),
         clock=lambda: NOW,
     )
-    report = service.intraday(["AAPL"], news=False)
+    report = service.daily(["AAPL"], news=False)
 
     assert report.failed
-    statuses = dict(storage.conn.execute("SELECT kind, status FROM fetch_log").fetchall())
-    assert statuses == {"calendar": "error", "bars": "ok"}
+    statuses = {tuple(r) for r in storage.conn.execute("SELECT kind, status FROM fetch_log")}
+    assert statuses == {("calendar", "error"), ("bars", "ok")}
     assert storage.conn.execute("SELECT COUNT(*) FROM bars").fetchone()[0] > 0
+
+
+def test_intraday_does_not_sync_calendar(storage: SQLiteStorage) -> None:
+    calendar = FakeCalendar([_session(date(2026, 12, 4))])
+    DataService(
+        make_config(), FakeSource(), storage, job="fetch", calendar=calendar, clock=lambda: NOW
+    ).intraday(["AAPL"], news=False)
+    assert calendar.calls == []

@@ -185,3 +185,53 @@ def test_log_skipped(config: AppConfig, storage: SQLiteStorage) -> None:
     _service(config, storage, FakeSource(), job="fetch").log_skipped(["AAPL"], "Markt geschlossen")
     [row] = _log_rows(storage)
     assert (row["status"], row["error"], row["rows"]) == ("skipped", "Markt geschlossen", 0)
+
+
+# ------------------------------------------------------------------ news aliases
+
+
+def _alias_config() -> AppConfig:
+    return make_config(
+        watchlist=[{"symbol": "GOOGL", "news_aliases": ["goog"]}, {"symbol": "AAPL"}]
+    )
+
+
+def test_news_alias_is_queried_and_mapped_to_watchlist_symbol(storage: SQLiteStorage) -> None:
+    config = _alias_config()
+    source = FakeSource()
+    source.news = [
+        make_news(1, days_ago(2), ["GOOG"]),
+        make_news(2, days_ago(1), ["GOOG", "GOOGL"]),  # beide Ticker -> nur ein Link
+        make_news(3, days_ago(1), ["AAPL", "GOOG"]),
+    ]
+    service = _service(config, storage, source)
+    service.update_news(["GOOGL"], FetchMode.INCREMENTAL)
+
+    assert source.news_calls[0][0] == ["GOOGL", "GOOG"]
+    links = {tuple(r) for r in storage.conn.execute("SELECT news_id, symbol FROM news_symbols")}
+    assert links == {(1, "GOOGL"), (2, "GOOGL"), (3, "AAPL"), (3, "GOOGL")}
+    assert storage.latest_news_ts("GOOGL") == days_ago(1)  # inkrementell funktioniert
+    log_symbols = storage.conn.execute("SELECT symbols FROM fetch_log").fetchone()[0]
+    assert log_symbols == "GOOGL,GOOG"
+
+
+def test_news_alias_mapping_applies_to_other_queries(storage: SQLiteStorage) -> None:
+    source = FakeSource()
+    source.news = [make_news(5, days_ago(1), ["AAPL", "GOOG"])]
+    _service(_alias_config(), storage, source).update_news(["AAPL"], FetchMode.INCREMENTAL)
+    links = {tuple(r) for r in storage.conn.execute("SELECT news_id, symbol FROM news_symbols")}
+    assert links == {(5, "AAPL"), (5, "GOOGL")}
+
+
+def test_news_alias_validation() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="selbst in der Watchlist"):
+        make_config(watchlist=[{"symbol": "GOOGL", "news_aliases": ["AAPL"]}, {"symbol": "AAPL"}])
+    with pytest.raises(ValueError, match="mehrfach"):
+        make_config(
+            watchlist=[
+                {"symbol": "GOOGL", "news_aliases": ["GOOG"]},
+                {"symbol": "XYZ", "news_aliases": ["GOOG"]},
+            ]
+        )

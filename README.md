@@ -47,8 +47,8 @@ Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
 | Befehl | Was passiert | Wann |
 |---|---|---|
 | `bot backfill` | Tageskerzen, Stundenkerzen und News: komplettes Fenster laden (Upsert) | einmalig bzw. manuell |
-| `bot fetch` | Stundenkerzen + News **inkrementell**. Prüft über den Alpaca-Kalender, ob der Markt offen ist (inkl. Feiertagen, verkürzten Tagen und 15 Min. Kulanz nach Schluss). Sonst nur ein `skipped`-Eintrag. `--force` umgeht die Prüfung. | alle 30 Min. während der Handelszeit |
-| `bot daily` | Tageskerzen **Full Refresh** (komplette 2 Jahre neu laden und überschreiben), Stundenkerzen + News inkrementell | täglich nach Börsenschluss |
+| `bot fetch` | Stundenkerzen + News **inkrementell**. Prüft anhand des gespeicherten Marktkalenders, ob der Markt offen ist (inkl. Feiertagen, verkürzten Tagen und 15 Min. Kulanz nach Schluss). Sonst nur ein `skipped`-Eintrag. `--force` umgeht die Prüfung. | alle 30 Min. während der Handelszeit |
+| `bot daily` | Marktkalender aktualisieren, Tageskerzen **Full Refresh** (komplette 2 Jahre neu laden und überschreiben), Stundenkerzen + News inkrementell | täglich nach Börsenschluss |
 | `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
 | `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
 
@@ -83,7 +83,14 @@ Der View `bars_with_session` enthält alle Spalten von `bars` plus `session` und
 | `mixed` | Kerze überlappt Eröffnung oder Schluss. Bei 1h-Kerzen ist das immer die 09:00-ET-Kerze (09:00–10:00 enthält die Eröffnung 09:30). |
 | `unknown` | für diesen Handelstag kein Kalendereintrag (wird beim nächsten Lauf ergänzt) |
 
-Jeder Lauf schreibt den Kalender für das 30-Tage-Fenster neu (`fetch_log.kind = 'calendar'`). Einen Mo–Fr-Fallback gibt es hier bewusst nicht, damit nie geratene Zeiten in der DB landen.
+### Marktkalender
+
+`market_calendar` enthält alle Handelstage im gesamten Backfill-Zeitraum (2 Jahre) **plus 12 Monate im Voraus** (`market.calendar_days_ahead`). Tage ohne Eintrag sind Wochenenden oder Feiertage. `bot backfill` und `bot daily` schreiben den kompletten Zeitraum jedes Mal neu, mit einem einzigen Request (`fetch_log.kind = 'calendar'`). Dadurch kommen Korrekturen von Alpaca automatisch an, etwa kurzfristig angesetzte Schließtage. In die DB kommen nur echte Kalenderdaten, nie geratene Zeiten.
+
+`bot fetch` entscheidet anhand dieses Kalenders, ob gerade Handelszeit ist. Die Reihenfolge:
+1. gespeicherter Kalender (Normalfall, kein API-Aufruf)
+2. Alpaca-Kalender live, falls der Tag außerhalb des gespeicherten Zeitraums liegt
+3. Mo–Fr 09:30–16:00 als letzte Rückfallebene
 
 Beispiele:
 
@@ -114,6 +121,7 @@ Pro Symbol und Timeframe wird ab der letzten gespeicherten Kerze **minus eine Ke
 Siehe Kommentare in `config.yaml`. Die wichtigsten Punkte:
 
 - `watchlist`: Einträge mit `role: benchmark` (SPY, QQQ) werden geladen, stehen aber **nicht** in `AppConfig.tradable_symbols`. Strategien dürfen nur diese Liste handeln.
+- `news_aliases`: zusätzliche Ticker für die News-Abfrage. Treffer werden dem Watchlist-Symbol zugeordnet. Beispiel: Alpaca führt Alphabet-News unter **GOOG**, nicht GOOGL. Deshalb steht `GOOGL` mit `news_aliases: [GOOG]` in der Watchlist, und die Meldungen landen in `news_symbols` als `GOOGL`.
 - `alpaca.feed`: `iex` (gratis) | `delayed_sip` | `sip`. Bei `sip` im Gratis-Plan `data.end_delay_minutes: 16` setzen.
 - `alpaca.adjustment`: `raw` | `split` | `dividend` | `all`.
 - `alpaca.trading_base_url` / `alpaca.allow_live`: siehe Sicherheit.

@@ -70,7 +70,7 @@ def _env_file(args: argparse.Namespace) -> Path:
 
 def _run_data_job(args: argparse.Namespace, config: AppConfig) -> int:
     from bot.data.alpaca_source import AlpacaDataSource
-    from bot.data.market_calendar import build_alpaca_calendar, is_market_open, with_fallback
+    from bot.data.market_calendar import build_alpaca_calendar, is_market_open, market_clock
     from bot.data.service import DataService
 
     secrets = load_secrets(_env_file(args))
@@ -97,7 +97,7 @@ def _run_data_job(args: argparse.Namespace, config: AppConfig) -> int:
         elif args.command == "daily":
             report = service.daily(symbols, news=not args.no_news)
         else:
-            market = with_fallback(calendar, config.market.tz)
+            market = market_clock(storage, calendar, config.market.tz)
             grace = timedelta(minutes=config.market.close_grace_minutes)
             if not args.force and not is_market_open(market, utcnow(), config.market.tz, grace):
                 service.log_skipped(symbols, "Markt geschlossen")

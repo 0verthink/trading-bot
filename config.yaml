@@ -20,6 +20,8 @@ market:
   close_grace_minutes: 15
   # Marktkalender von Alpaca nutzen (Feiertage, verkürzte Handelstage).
   use_alpaca_calendar: true
+  # Kalender: Backfill-Zeitraum + so viele Tage in die Zukunft (aktualisiert von `bot daily`)
+  calendar_days_ahead: 365
 
 data:
   daily:
@@ -51,12 +53,14 @@ retry:
 
 # Watchlist. role: tradable (Standard) oder benchmark.
 # Benchmarks werden gespeichert, aber von Strategien nie gehandelt.
+# news_aliases: zusätzliche Ticker für die News-Abfrage; Treffer werden dem Symbol zugeordnet.
 watchlist:
   - symbol: AAPL
   - symbol: MSFT
   - symbol: NVDA
   - symbol: AMZN
   - symbol: GOOGL
+    news_aliases: [GOOG]   # Alpaca führt Alphabet-News unter GOOG
   - symbol: META
   - symbol: TSLA
   - symbol: AVGO

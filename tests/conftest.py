@@ -57,7 +57,7 @@ class FakeSource:
     def __init__(self, close: float = 100.0) -> None:
         self.close = close
         self.bar_calls: list[tuple[list[str], Timeframe, datetime, datetime]] = []
-        self.news_calls: list[tuple[str, datetime, datetime]] = []
+        self.news_calls: list[tuple[list[str], datetime, datetime]] = []
         self.news: list[NewsItem] = []
         self.fail_symbols: set[str] = set()
 
@@ -80,11 +80,13 @@ class FakeSource:
                 ts += step
         return bars
 
-    def get_news(self, symbol: str, start: datetime, end: datetime) -> list[NewsItem]:
-        self.news_calls.append((symbol, start, end))
-        if symbol in self.fail_symbols:
+    def get_news(self, symbols: Sequence[str], start: datetime, end: datetime) -> list[NewsItem]:
+        self.news_calls.append((list(symbols), start, end))
+        if self.fail_symbols & set(symbols):
             raise RuntimeError("News-API kaputt")
-        return [n for n in self.news if symbol in n.symbols and start <= n.created_at <= end]
+        return [
+            n for n in self.news if set(symbols) & set(n.symbols) and start <= n.created_at <= end
+        ]
 
 
 @pytest.fixture

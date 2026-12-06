@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 
 from bot.models import Bar, FetchLogEntry, FetchStatus, NewsItem, Timeframe, TradingSession
@@ -46,6 +46,14 @@ class NewsRepository(Protocol):
 
 class CalendarRepository(Protocol):
     def upsert_market_sessions(self, sessions: Sequence[TradingSession]) -> int: ...
+
+    def calendar_range(self) -> tuple[date, date] | None:
+        """Erster und letzter gespeicherter Handelstag (None, wenn leer)."""
+        ...
+
+    def market_session(self, day: date) -> TradingSession | None:
+        """Gespeicherte Sitzung; None = kein Handelstag (nur innerhalb calendar_range gültig)."""
+        ...
 
 
 class FetchLogRepository(Protocol):

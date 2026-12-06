@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -211,6 +211,23 @@ class SQLiteStorage:
             )
         return len(sessions)
 
+    def calendar_range(self) -> tuple[date, date] | None:
+        row = self.conn.execute(
+            "SELECT MIN(trade_date), MAX(trade_date) FROM market_calendar"
+        ).fetchone()
+        if not row or row[0] is None:
+            return None
+        return date.fromisoformat(row[0]), date.fromisoformat(row[1])
+
+    def market_session(self, day: date) -> TradingSession | None:
+        row = self.conn.execute(
+            "SELECT open_utc, close_utc FROM market_calendar WHERE trade_date = ?",
+            (day.isoformat(),),
+        ).fetchone()
+        if row is None:
+            return None
+        return TradingSession(day, from_db(row[0]), from_db(row[1]))
+
     # ------------------------------------------------------------- fetch_log
 
     def log_start(self, entry: FetchLogEntry) -> int:
@@ -270,7 +287,12 @@ class SQLiteStorage:
                     "WHERE timeframe = '1Hour' GROUP BY session ORDER BY session"
                 )
             },
-            "calendar_days": c.execute("SELECT COUNT(*) FROM market_calendar").fetchone()[0],
+            "calendar": dict(
+                c.execute(
+                    "SELECT COUNT(*) AS trading_days, MIN(trade_date) AS first, "
+                    "MAX(trade_date) AS last FROM market_calendar"
+                ).fetchone()
+            ),
             "last_fetches": [
                 dict(r)
                 for r in c.execute(
