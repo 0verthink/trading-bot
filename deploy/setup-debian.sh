@@ -27,7 +27,8 @@ export UV_NO_PROGRESS=1
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33mWARNUNG: %s\033[0m\n' "$*" >&2; }
 die() { printf '\033[1;31mFEHLER: %s\033[0m\n' "$*" >&2; exit 1; }
-as_bot() { runuser -u "$BOT_USER" -- env BOT_CONFIG="$APP_DIR/config.yaml" "$APP_DIR/.venv/bin/bot" "$@"; }
+# umask 027 wie UMask= in den Units: neue DB-/Log-Dateien nur für bot lesbar
+as_bot() { (umask 027 && runuser -u "$BOT_USER" -- env BOT_CONFIG="$APP_DIR/config.yaml" "$APP_DIR/.venv/bin/bot" "$@"); }
 
 [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
 [[ -f $APP_DIR/pyproject.toml ]] || die "Kein Code unter $APP_DIR – erst klonen (siehe deploy/DEPLOY.md)."
@@ -69,6 +70,7 @@ chmod -R go-w "$APP_DIR"
 install -d -o "$BOT_USER" -g "$BOT_USER" -m 750 "$APP_DIR/data" "$APP_DIR/data/backups" "$APP_DIR/logs"
 # Vorhandene Daten (z. B. nach Wiederherstellung) wieder dem Dienstbenutzer geben
 chown -R "$BOT_USER:$BOT_USER" "$APP_DIR/data" "$APP_DIR/logs"
+chmod -R o-rwx "$APP_DIR/data" "$APP_DIR/logs"
 
 step ".env (chmod 600)"
 if [[ ! -f $APP_DIR/.env ]]; then
@@ -87,6 +89,7 @@ step "Wrapper /usr/local/bin/trading-bot"
 cat >/usr/local/bin/trading-bot <<EOF
 #!/bin/sh
 # Führt die Bot-CLI als Benutzer $BOT_USER aus, z. B.: trading-bot status
+umask 027
 cd "$APP_DIR" && exec runuser -u "$BOT_USER" -- env BOT_CONFIG="$APP_DIR/config.yaml" "$APP_DIR/.venv/bin/bot" "\$@"
 EOF
 chmod 755 /usr/local/bin/trading-bot
