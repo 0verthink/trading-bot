@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Projektsprache ist **Deutsch**: Code-Kommentare, Docstrings, Log-Meldungen, README und Commit-Messages sind deutsch. Neue Texte ebenso halten.
 
+Wenn `HANDOFF.md` existiert, lies sie zu Beginn jeder Session und arbeite dort weiter.
+
 ## Befehle
 
 Tooling läuft über [uv](https://docs.astral.sh/uv/) (Python 3.12).
