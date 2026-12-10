@@ -1,0 +1,26 @@
+[Unit]
+Description=Trading-Bot: Fehlermeldung per ntfy für %i
+# Wird per OnFailure=bot-notify@%n.service von den Bot-Diensten ausgelöst.
+# Bewusst ohne eigenes OnFailure=, damit keine Schleife entsteht.
+# Testen: systemctl start bot-notify@test.service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=bot
+Group=bot
+# Lesezugriff aufs Journal, damit die letzten Zeilen des fehlgeschlagenen Laufs mitgehen
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/trading-bot
+Environment=BOT_CONFIG=/opt/trading-bot/config.yaml
+# %i = fehlgeschlagene Unit. systemd setzt zusätzlich MONITOR_SERVICE_RESULT,
+# MONITOR_EXIT_STATUS und MONITOR_INVOCATION_ID (ab systemd 251, Debian 12 hat 252).
+ExecStart=/opt/trading-bot/.venv/bin/bot notify %i
+TimeoutStartSec=2min
+
+# Härtung: schreibt nichts (Ausgabe nur ins Journal), liest .env und das Journal.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

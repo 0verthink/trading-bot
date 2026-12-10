@@ -8,7 +8,7 @@
 #
 # Ergebnis:
 #   /opt/trading-bot            Code, .venv, .python   root:root  (für den Dienst read-only)
-#   /opt/trading-bot/.env       Alpaca-Keys            bot:bot    600
+#   /opt/trading-bot/.env       Alpaca-Keys, NTFY_URL  bot:bot    600
 #   /opt/trading-bot/data       DB + backups/          bot:bot    750   <- dieses Verzeichnis sichern
 #   /opt/trading-bot/logs       Logdateien             bot:bot    750
 #   /usr/local/bin/trading-bot  Wrapper: führt `bot ...` als Benutzer bot aus
@@ -83,6 +83,11 @@ keys_ok=false
 if grep -Eq '^ALPACA_API_KEY=.+' "$APP_DIR/.env" && grep -Eq '^ALPACA_SECRET_KEY=.+' "$APP_DIR/.env" \
     && ! grep -q 'your-paper' "$APP_DIR/.env"; then
     keys_ok=true
+fi
+if grep -Eq '^NTFY_URL=.+' "$APP_DIR/.env"; then
+    echo "NTFY_URL gesetzt (Test: systemctl start bot-notify@test.service)"
+else
+    warn "NTFY_URL fehlt in $APP_DIR/.env – Fehlschläge werden nicht gemeldet (siehe deploy/DEPLOY.md)."
 fi
 
 step "Wrapper /usr/local/bin/trading-bot"

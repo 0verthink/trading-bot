@@ -18,7 +18,7 @@ uv run ruff check . && uv run ruff format .      # Lint + Format
 uv run mypy src                           # strict, mit pydantic-Plugin
 ```
 
-CLI (Einstieg `bot.cli:main`): `uv run bot migrate | backfill | fetch | daily | status | backup`. Teilmenge zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`. `fetch` ohne `--force` läuft nur zur Handelszeit. Alle Datenbefehle brauchen echte Paper-Keys in `.env`; Platzhalter aus `.env.example` werden mit Fehler abgelehnt.
+CLI (Einstieg `bot.cli:main`): `uv run bot migrate | backfill | fetch | daily | status | backup | notify`. Teilmenge zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`. `fetch` ohne `--force` läuft nur zur Handelszeit. Alle Datenbefehle brauchen echte Paper-Keys in `.env`; Platzhalter aus `.env.example` werden mit Fehler abgelehnt.
 
 ## Architektur
 
@@ -41,4 +41,4 @@ Tests: `tests/conftest.py` liefert `FakeSource` (gemockte Datenquelle mit `fail_
 
 ## Deployment
 
-Ziel ist ein Debian-12-LXC (Proxmox): `deploy/setup-debian.sh` richtet Benutzer, Code unter `/opt/trading-bot` und systemd-Timer (`bot-fetch`, `bot-daily`, `bot-backup`) ein. Details in `deploy/DEPLOY.md`. Achtung: `/data/` und `/logs/` sind in `.gitignore` root-verankert, damit `src/bot/data/` nicht erfasst wird.
+Ziel ist ein Debian-12-LXC (Proxmox): `deploy/setup-debian.sh` richtet Benutzer, Code unter `/opt/trading-bot` und systemd-Timer (`bot-fetch`, `bot-daily`, `bot-backup`) ein. Jeder Dienst hat `OnFailure=bot-notify@%n.service` → `bot notify` (ntfy, `NTFY_URL` in `.env`). `bot notify` läuft absichtlich ohne `config.yaml` und versendet per `urllib` statt alpaca-py/requests, damit die Meldung auch bei kaputter Konfiguration rausgeht. Neue Dienste bekommen ebenfalls diese `OnFailure=`-Zeile. Details in `deploy/DEPLOY.md`. Achtung: `/data/` und `/logs/` sind in `.gitignore` root-verankert, damit `src/bot/data/` nicht erfasst wird.

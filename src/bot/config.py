@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -172,6 +174,35 @@ class AppConfig(_Strict):
 class Secrets(_Strict):
     api_key: str
     secret_key: str
+
+
+class NtfySettings(_Strict):
+    """Ziel für Fehlermeldungen: ntfy-Server und Topic (aus NTFY_URL), optional Access-Token."""
+
+    server: str
+    topic: str
+    token: str | None = None
+
+
+_NTFY_TOPIC = re.compile(r"^[-_A-Za-z0-9]{1,64}$")
+
+
+def load_ntfy_settings(env_file: Path | None = None) -> NtfySettings:
+    """Liest NTFY_URL (z. B. https://ntfy.sh/mein-topic) und optional NTFY_TOKEN."""
+    load_dotenv(env_file, override=False)
+    url = os.environ.get("NTFY_URL", "").strip()
+    token = os.environ.get("NTFY_TOKEN", "").strip() or None
+    if not url:
+        raise ConfigError("NTFY_URL fehlt in .env – ohne sie kann keine Fehlermeldung raus.")
+    parsed = urlsplit(url)
+    server_path, _, topic = parsed.path.rstrip("/").rpartition("/")
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ConfigError(f"NTFY_URL muss mit http:// oder https:// beginnen: {url}")
+    if parsed.query or parsed.fragment or not _NTFY_TOPIC.match(topic):
+        raise ConfigError(f"NTFY_URL braucht die Form https://<server>/<topic>: {url}")
+    return NtfySettings(
+        server=f"{parsed.scheme}://{parsed.netloc}{server_path}", topic=topic, token=token
+    )
 
 
 def load_config(path: Path | None = None) -> AppConfig:

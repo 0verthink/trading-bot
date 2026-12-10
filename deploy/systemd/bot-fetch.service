@@ -2,6 +2,8 @@
 Description=Trading-Bot: Intraday-Abruf (Stundenkerzen + News)
 Wants=network-online.target
 After=network-online.target
+# Bei Fehlschlag (Exit ≠ 0, Timeout, Absturz) Meldung per ntfy
+OnFailure=bot-notify@%n.service
 
 [Service]
 Type=oneshot

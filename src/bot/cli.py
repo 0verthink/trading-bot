@@ -6,6 +6,7 @@ fetch     Intraday: Stundenkerzen + News inkrementell, nur während der Handelsz
 daily     Nach Börsenschluss: Tageskerzen Full Refresh, Stunden + News inkrementell
 status    Überblick über den Datenbestand und die letzten Abrufe
 backup    Konsistente Sicherung der DB nach <db-Ordner>/backups (behält die letzten 14)
+notify    Fehlermeldung per ntfy (aufgerufen von bot-notify@.service), --test für eine Probe
 """
 
 from __future__ import annotations
@@ -14,12 +15,20 @@ import argparse
 import json
 import logging
 import os
+import socket
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
-from bot.config import DEFAULT_CONFIG_PATH, AppConfig, ConfigError, load_config, load_secrets
+from bot.config import (
+    DEFAULT_CONFIG_PATH,
+    AppConfig,
+    ConfigError,
+    load_config,
+    load_ntfy_settings,
+    load_secrets,
+)
 from bot.logging_setup import setup_logging
 from bot.storage import open_storage
 from bot.timeutil import utcnow
@@ -39,6 +48,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--dir", type=Path, default=None, help="Zielverzeichnis (Standard: <db-Ordner>/backups)"
     )
     backup.add_argument("--keep", type=int, default=14, help="Anzahl aufzubewahrender Sicherungen")
+    notify = sub.add_parser("notify", help="Fehlermeldung per ntfy senden")
+    target = notify.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "unit", nargs="?", help="Fehlgeschlagene systemd-Unit, z. B. bot-daily.service"
+    )
+    target.add_argument("--test", action="store_true", help="Testnachricht senden")
 
     for name, help_text in (
         ("backfill", "Komplettes Zeitfenster laden (Upsert)"),
@@ -140,25 +155,54 @@ def _backup(config: AppConfig, target_dir: Path | None, keep: int) -> int:
     return 0
 
 
+def _notify(args: argparse.Namespace) -> int:
+    """Läuft ohne config.yaml: Die Meldung soll auch bei kaputter Konfiguration rausgehen."""
+    from bot.notify import FailureInfo, build_failure_message, read_journal, send_ntfy
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)-7s %(name)s: %(message)s")
+    settings = load_ntfy_settings(_env_file(args))
+    host = socket.gethostname()
+    if args.test:
+        send_ntfy(
+            settings,
+            "trading-bot: Testnachricht",
+            f"Host: {host}\nBenachrichtigung funktioniert.",
+            priority=3,
+            tags=("white_check_mark",),
+        )
+    else:
+        info = FailureInfo.from_env(args.unit, os.environ)
+        title, text = build_failure_message(info, host, read_journal(info))
+        send_ntfy(settings, title, text)
+    log.info("ntfy-Nachricht gesendet an Topic %s", settings.topic)
+    return 0
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "notify":
+        return _notify(args)
+    config = load_config(_config_path(args))
+    setup_logging(config.logging)
+    if args.command == "migrate":
+        open_storage(config.storage, config.market.tz).close()
+        log.info("Datenbank aktuell: %s", config.storage.sqlite_path)
+        return 0
+    if args.command == "backup":
+        return _backup(config, args.dir, args.keep)
+    if args.command == "status":
+        storage = open_storage(config.storage, config.market.tz)
+        try:
+            print(json.dumps(storage.summary(), indent=2, ensure_ascii=False))
+        finally:
+            storage.close()
+        return 0
+    return _run_data_job(args, config)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
-        config = load_config(_config_path(args))
-        setup_logging(config.logging)
-        if args.command == "migrate":
-            open_storage(config.storage, config.market.tz).close()
-            log.info("Datenbank aktuell: %s", config.storage.sqlite_path)
-            return 0
-        if args.command == "backup":
-            return _backup(config, args.dir, args.keep)
-        if args.command == "status":
-            storage = open_storage(config.storage, config.market.tz)
-            try:
-                print(json.dumps(storage.summary(), indent=2, ensure_ascii=False))
-            finally:
-                storage.close()
-            return 0
-        return _run_data_job(args, config)
+        return _dispatch(args)
     except ConfigError as exc:
         print(f"Konfigurationsfehler: {exc}", file=sys.stderr)
         return 2

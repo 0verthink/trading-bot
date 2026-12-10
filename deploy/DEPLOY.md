@@ -7,12 +7,12 @@ Die Anleitung geht von einem **frischen, unprivilegierten Debian-12-Container** 
 | Pfad | Inhalt | Besitzer / Rechte |
 |---|---|---|
 | `/opt/trading-bot` | Git-Checkout, `.venv`, `.python` (von uv verwaltetes Python 3.12) | `root:root`, für den Dienst read-only |
-| `/opt/trading-bot/.env` | Alpaca-Paper-Keys | `bot:bot`, `600` |
+| `/opt/trading-bot/.env` | Alpaca-Paper-Keys, `NTFY_URL` | `bot:bot`, `600` |
 | `/opt/trading-bot/data` | `bot.db` + `backups/` (tägliche Snapshots) | `bot:bot`, `750` |
 | `/opt/trading-bot/logs` | `bot.log` (rotierend, 5 × 5 MB) | `bot:bot`, `750` |
 | `/usr/local/bin/uv` | uv, Version fest gepinnt | |
 | `/usr/local/bin/trading-bot` | Wrapper: führt die CLI als Benutzer `bot` aus | |
-| `/etc/systemd/system/bot-*.{service,timer}` | Units für fetch, daily, backup | |
+| `/etc/systemd/system/bot-*.{service,timer}` | Units für fetch, daily, backup, dazu `bot-notify@.service` | |
 
 Der Dienst läuft als Systembenutzer `bot` **ohne Login-Shell und ohne Home-Verzeichnis**. Code und Python kann er nicht verändern, schreiben darf er nur in `data/` und `logs/` (`ProtectSystem=strict`).
 
@@ -126,7 +126,7 @@ bash /opt/trading-bot/deploy/setup-debian.sh
 Beim ersten Durchlauf sind noch keine Keys hinterlegt. Das Skript richtet alles ein, aktiviert die Timer aber **nicht** und sagt, was zu tun ist:
 
 ```bash
-nano /opt/trading-bot/.env          # ALPACA_API_KEY / ALPACA_SECRET_KEY (Paper!) eintragen
+nano /opt/trading-bot/.env          # ALPACA_API_KEY / ALPACA_SECRET_KEY (Paper!), NTFY_URL eintragen
 ls -l /opt/trading-bot/.env         # -rw------- 1 bot bot ...
 bash /opt/trading-bot/deploy/setup-debian.sh
 ```
@@ -146,7 +146,38 @@ Was das Skript im Einzelnen tut:
 
 Das Skript ist idempotent und kann jederzeit erneut laufen.
 
-## 5. Prüfen, ob alles läuft
+## 5. Fehlermeldungen per ntfy
+
+Jeder Dienst (`bot-fetch`, `bot-daily`, `bot-backup`) hat `OnFailure=bot-notify@%n.service`. Endet ein Lauf mit Exit ≠ 0, Timeout oder Absturz, startet systemd `bot-notify@<unit>.service`. Das ruft `bot notify <unit>` auf und schickt eine Push-Nachricht mit Ergebnis, Exit-Status und den letzten 20 Journal-Zeilen **genau dieses Laufs** (über `MONITOR_INVOCATION_ID`, ab systemd 251).
+
+**Einrichten:**
+
+1. ntfy-App auf dem Handy installieren (Android/iOS) und ein Topic abonnieren. Bei `ntfy.sh` kann jeder mitlesen, der den Topic-Namen kennt. Deshalb einen langen Zufallsnamen nehmen:
+   ```bash
+   echo "trading-bot-$(openssl rand -hex 12)"
+   ```
+   Alternativ einen eigenen ntfy-Server mit Zugriffsschutz betreiben; dann zusätzlich `NTFY_TOKEN` setzen.
+2. In `/opt/trading-bot/.env` eintragen:
+   ```
+   NTFY_URL=https://ntfy.sh/trading-bot-<zufall>
+   NTFY_TOKEN=                      # nur bei Server mit Zugriffsschutz
+   ```
+3. Testen:
+   ```bash
+   trading-bot notify --test                  # Probenachricht
+   systemctl start bot-notify@test.service    # kompletter Weg über systemd (Rechte, Journal)
+   journalctl -u bot-notify@test.service -n 20
+   ```
+
+Gut zu wissen:
+
+- `bot notify` braucht keine gültige `config.yaml`. Auch ein Konfigurationsfehler wird also gemeldet.
+- Den Journal-Zugriff bekommt der Dienst über `SupplementaryGroups=systemd-journal`. Fehlt er, kommt die Meldung trotzdem an, nur ohne Journal-Zeilen.
+- Ist ntfy nicht erreichbar, versucht `bot notify` es dreimal und schlägt dann selbst fehl. Das steht im Journal von `bot-notify@….service`, eine zweite Meldung gibt es bewusst nicht.
+- Fällt `bot fetch` dauerhaft aus (z. B. ungültige Keys), kommt alle 30 Minuten eine Meldung.
+- Ist der Container aus oder ohne Netz, kommt **keine** Meldung (kein Totmannschalter).
+
+## 6. Prüfen, ob alles läuft
 
 ```bash
 trading-bot status                          # Datenbestand, Kalender, letzte 10 Abrufe (fetch_log)
@@ -171,7 +202,7 @@ sqlite3 -readonly /opt/trading-bot/data/bot.db \
   "SELECT started_at, job, kind, mode, status, rows, error FROM fetch_log ORDER BY id DESC LIMIT 20;"
 ```
 
-## 6. Backup
+## 7. Backup
 
 ### Was gesichert werden muss
 
@@ -229,7 +260,7 @@ systemctl start bot-fetch.timer bot-daily.timer bot-backup.timer
 
 Fehlende Tage lädt der nächste `bot daily` von selbst nach. Stundenkerzen und News laden inkrementell, Tageskerzen per Full Refresh.
 
-## 7. Updates
+## 8. Updates
 
 ```bash
 # optional vorher auf dem Proxmox-Host:  pct snapshot 120 vor-update-$(date +%Y%m%d)
@@ -254,4 +285,5 @@ Hast du `config.yaml` auf dem Server geändert (z. B. die Watchlist), bricht `gi
 | `APIError … 401/403` | Keys falsch, oder Live- statt Paper-Keys |
 | `LiveTradingNotAllowedError` | `alpaca.trading_base_url` zeigt auf den Live-Endpoint. Gewollt gesperrt. |
 | Timer laufen „zur falschen Zeit“ | `systemctl list-timers` zeigt Lokalzeit. Mit `systemd-analyze calendar 'Mon..Fri *-*-* 09:30:00 America/New_York'` vergleichen. |
+| Keine ntfy-Meldung trotz Fehler | `journalctl -u 'bot-notify@*' -n 50`. `NTFY_URL fehlt` → in `.env` eintragen; `HTTP 403` → Topic geschützt, `NTFY_TOKEN` prüfen |
 | `database is locked` | Ein manueller Lauf parallel zu einem Timer. Die Jobs warten bis zu 30 s, danach den Lauf einfach wiederholen. |

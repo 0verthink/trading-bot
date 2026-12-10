@@ -1,5 +1,7 @@
 [Unit]
 Description=Trading-Bot: Sicherung der Datenbank nach data/backups
+# Bei Fehlschlag (Exit ≠ 0, Timeout, Absturz) Meldung per ntfy
+OnFailure=bot-notify@%n.service
 
 [Service]
 Type=oneshot

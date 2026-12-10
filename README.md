@@ -6,12 +6,13 @@ Ruft für eine Watchlist von US-Aktien regelmäßig **Kursdaten** (Tages- und St
 
 ```
 config.yaml                 Watchlist (inkl. Benchmarks), Feed, Zeitfenster, Pfade
-.env                        ALPACA_API_KEY / ALPACA_SECRET_KEY (nie committen)
+.env                        ALPACA_API_KEY / ALPACA_SECRET_KEY, NTFY_URL (nie committen)
 src/bot/
-  cli.py                    Einstieg: bot migrate | backfill | fetch | daily | status
+  cli.py                    Einstieg: bot migrate | backfill | fetch | daily | status | backup | notify
   config.py                 YAML + .env, validiert mit Pydantic
   models.py                 eigene Modelle (Bar, NewsItem, …), unabhängig vom SDK
   retry.py                  Backoff mit Jitter (429, 5xx, Netzwerkfehler)
+  notify.py                 Fehlermeldungen per ntfy (nur Standardbibliothek)
   data/
     source.py               Interface MarketDataSource
     alpaca_source.py        Implementierung mit alpaca-py
@@ -52,8 +53,9 @@ Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
 | `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
 | `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
 | `bot backup [--keep 14]` | konsistente Sicherung nach `data/backups/` (SQLite-Backup-API), alte Sicherungen rotieren | täglich per Timer |
+| `bot notify <unit>` | Fehlermeldung per ntfy mit den letzten Journal-Zeilen der Unit. Braucht `NTFY_URL` in `.env`, aber keine gültige `config.yaml`. `--test` schickt eine Probenachricht. | automatisch über `bot-notify@.service` |
 
-Exit-Code 1, wenn ein Abruf fehlgeschlagen ist. Andere Symbole/Batches laufen trotzdem weiter, und systemd zeigt den Lauf als fehlgeschlagen an.
+Exit-Code 1, wenn ein Abruf fehlgeschlagen ist. Andere Symbole/Batches laufen trotzdem weiter, und systemd zeigt den Lauf als fehlgeschlagen an. Im Container löst das per `OnFailure=` eine ntfy-Meldung aus.
 
 ## Datenmodell
 
@@ -144,7 +146,7 @@ Schritt-für-Schritt-Anleitung: **[deploy/DEPLOY.md](deploy/DEPLOY.md)**. Die Ei
 - Code unter `/opt/trading-bot` (root-eigen)
 - uv und Python 3.12 unter `/opt`
 - `.env` mit `chmod 600`
-- systemd-Units für fetch, daily und backup
+- systemd-Units für fetch, daily und backup, dazu `bot-notify@.service` für Fehlermeldungen per ntfy
 - Wrapper `trading-bot status`
 
 Alle Daten liegen in **`/opt/trading-bot/data`**: die DB plus tägliche konsistente Snapshots in `data/backups/`, erzeugt von `bot backup`. Dieses Verzeichnis sichern.
