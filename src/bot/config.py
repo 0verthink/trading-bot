@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -68,21 +69,51 @@ class MarketConfig(_Strict):
         return ZoneInfo(self.timezone)
 
 
+def _start_of_day(day: date, tz: ZoneInfo) -> datetime:
+    """00:00 Börsenzeit des Tages, als UTC."""
+    return datetime.combine(day, time(0), tz).astimezone(UTC)
+
+
 class TimeframeConfig(_Strict):
-    backfill_days: int = Field(gt=0)
+    # Fester Beginn der Historie (Handelstag, America/New_York). Bewusst kein rollierendes
+    # Fenster: Der Full Refresh muss immer die ganze gespeicherte Historie abdecken, sonst
+    # bleiben bei Splits unbereinigte Kerzen neben bereinigten liegen.
+    start_date: date
     full_refresh: bool = False
+
+    def start(self, tz: ZoneInfo) -> datetime:
+        return _start_of_day(self.start_date, tz)
 
 
 class NewsConfig(_Strict):
-    backfill_days: int = Field(default=30, gt=0)
+    start_date: date = date(2026, 11, 1)
+
+    def start(self, tz: ZoneInfo) -> datetime:
+        return _start_of_day(self.start_date, tz)
 
 
 class DataConfig(_Strict):
-    daily: TimeframeConfig = TimeframeConfig(backfill_days=730, full_refresh=True)
-    hourly: TimeframeConfig = TimeframeConfig(backfill_days=30, full_refresh=False)
+    daily: TimeframeConfig = TimeframeConfig(start_date=date(2024, 12, 1), full_refresh=True)
+    hourly: TimeframeConfig = TimeframeConfig(start_date=date(2026, 11, 1), full_refresh=True)
     news: NewsConfig = NewsConfig()
     bars_batch_size: int = Field(default=25, gt=0)
     end_delay_minutes: int = Field(default=0, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_backfill_days(cls, raw: Any) -> Any:
+        if isinstance(raw, dict):
+            old = [k for k in ("daily", "hourly", "news") if "backfill_days" in (raw.get(k) or {})]
+            if old:
+                raise ValueError(
+                    f"data.{'/'.join(old)}.backfill_days gibt es nicht mehr: "
+                    "durch start_date (YYYY-MM-DD) ersetzen"
+                )
+        return raw
+
+    def earliest_start(self, tz: ZoneInfo) -> datetime:
+        """Frühester Startzeitpunkt aller Datenarten (für den Marktkalender)."""
+        return min(self.daily.start(tz), self.hourly.start(tz), self.news.start(tz))
 
 
 class StorageConfig(_Strict):

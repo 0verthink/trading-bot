@@ -1,7 +1,7 @@
 """CLI-Einstieg: `uv run bot <befehl>`.
 
 migrate   Datenbank anlegen/migrieren
-backfill  Komplett-Load: Tageskerzen (2 J.), Stundenkerzen (30 T.), News (30 T.)
+backfill  Komplett-Load ab data.*.start_date: Tageskerzen, Stundenkerzen, News
 fetch     Intraday: Stundenkerzen + News inkrementell, nur während der Handelszeit
 daily     Nach Börsenschluss: Tageskerzen Full Refresh, Stunden + News inkrementell
 status    Überblick über den Datenbestand und die letzten Abrufe

@@ -81,6 +81,11 @@ class FetchLogRepository(Protocol):
         """Ende des jüngsten Eintrags mit diesem Job/Kind/Timeframe und Status."""
         ...
 
+    def last_ok_range_end(self, kind: str, symbols: Sequence[str]) -> datetime | None:
+        """Ende des abgefragten Zeitraums des jüngsten erfolgreichen Abrufs genau dieser
+        Symbole (gleiche Reihenfolge wie beim Abruf)."""
+        ...
+
 
 class Storage(BarRepository, NewsRepository, CalendarRepository, FetchLogRepository, Protocol):
     """Bündelt alle Repositories einer Datenbank."""

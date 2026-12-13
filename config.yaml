@@ -6,7 +6,7 @@ alpaca:
   feed: iex
   # Kursbereinigung: raw, split, dividend, all
   # Achtung: bei split/dividend/all ändert Alpaca rückwirkend die Historie.
-  # Deshalb lädt `bot daily` die Tageskerzen komplett neu (daily.full_refresh).
+  # Deshalb lädt `bot daily` die Kerzen ab start_date komplett neu (full_refresh).
   adjustment: all
   # Trading-Endpoint (wird erst vom späteren Broker genutzt, aktuell nur für den Marktkalender).
   trading_base_url: https://paper-api.alpaca.markets
@@ -20,18 +20,23 @@ market:
   close_grace_minutes: 15
   # Marktkalender von Alpaca nutzen (Feiertage, verkürzte Handelstage).
   use_alpaca_calendar: true
-  # Kalender: Backfill-Zeitraum + so viele Tage in die Zukunft (aktualisiert von `bot daily`)
+  # Kalender: ab dem frühesten start_date + so viele Tage in die Zukunft (`bot daily`)
   calendar_days_ahead: 365
 
 data:
+  # start_date: fester Beginn der Historie (Handelstag New York), kein rollierendes Fenster.
+  # Der Full Refresh lädt immer ab start_date bis heute, damit nach einem Split die gesamte
+  # gespeicherte Historie bereinigt wird.
+  # start_date FRÜHER setzen: danach einmal `bot backfill` (News holt nur der Backfill nach).
+  # start_date SPÄTER setzen: ältere Daten bleiben in der DB, werden aber nicht mehr bereinigt.
   daily:
-    backfill_days: 730          # ca. 2 Jahre
-    full_refresh: true          # `bot daily` lädt das komplette Fenster neu (Upsert)
+    start_date: 2024-12-01
+    full_refresh: true          # `bot daily` lädt ab start_date komplett neu (Upsert)
   hourly:
-    backfill_days: 30
-    full_refresh: false         # inkrementell ab der letzten gespeicherten Kerze
+    start_date: 2026-11-01
+    full_refresh: true          # auch Stundenkerzen werden bei Splits rückwirkend bereinigt
   news:
-    backfill_days: 30
+    start_date: 2026-11-01      # News werden nie bereinigt -> immer inkrementell
   # Wie viele Symbole pro Kurs-Request gebündelt werden
   bars_batch_size: 25
   # Optionaler Abstand von "jetzt" für das Ende des Abfragezeitraums.

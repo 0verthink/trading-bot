@@ -1,12 +1,20 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-from bot.config import AppConfig
+import pytest
+
+from bot.config import AppConfig, ConfigError, load_config
 from bot.data.service import NEWS_OVERLAP, DataService
 from bot.models import FetchMode, Timeframe
 from bot.storage.sqlite import SQLiteStorage
 from tests.conftest import NOW, FakeSource, days_ago, make_bar, make_config, make_news
+
+# Standard-Startdaten (config.DataConfig), 00:00 New York als UTC
+DAY_START = datetime(2024, 12, 1, 5, tzinfo=UTC)  # EST
+HOUR_START = datetime(2026, 11, 1, 4, tzinfo=UTC)  # 00:00 noch EDT (Umstellung erst um 02:00)
+NEWS_START = HOUR_START
 
 
 def _service(
@@ -27,8 +35,8 @@ def test_backfill_loads_full_windows(config: AppConfig, storage: SQLiteStorage) 
     day_call = next(c for c in source.bar_calls if c[1] is Timeframe.DAY)
     hour_call = next(c for c in source.bar_calls if c[1] is Timeframe.HOUR)
     assert day_call[0] == ["AAPL", "MSFT", "SPY"]  # gebündelt in einem Request
-    assert day_call[2] == NOW - timedelta(days=730)
-    assert hour_call[2] == NOW - timedelta(days=30)
+    assert day_call[2] == DAY_START
+    assert hour_call[2] == HOUR_START
     assert {r["mode"] for r in _log_rows(storage)} == {"backfill"}
 
 
@@ -65,18 +73,20 @@ def test_incremental_backfills_symbols_without_data(
 
     assert plan == [
         (FetchMode.INCREMENTAL, NOW - timedelta(hours=3), ["AAPL"]),
-        (FetchMode.BACKFILL, NOW - timedelta(days=30), ["SPY"]),
+        (FetchMode.BACKFILL, HOUR_START, ["SPY"]),
     ]
 
 
-def test_incremental_start_never_before_window(config: AppConfig, storage: SQLiteStorage) -> None:
+def test_incremental_start_never_before_start_date(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
     storage.upsert_bars(
         [make_bar("AAPL", days_ago(400), timeframe=Timeframe.HOUR)], feed="iex", adjustment="all"
     )
     plan = _service(config, storage, FakeSource()).plan_bar_requests(
         Timeframe.HOUR, FetchMode.INCREMENTAL, ["AAPL"]
     )
-    assert plan[0][1] == NOW - timedelta(days=30)
+    assert plan[0][1] == HOUR_START
 
 
 def test_repeated_incremental_runs_do_not_duplicate(
@@ -104,16 +114,40 @@ def test_daily_full_refresh_overwrites_history(config: AppConfig, storage: SQLit
     assert storage.get_bars("AAPL", Timeframe.DAY, old_ts, old_ts)[0].close == 100.0
     assert report.bars_updated > 700
     day_call = next(c for c in source.bar_calls if c[1] is Timeframe.DAY)
-    assert day_call[2] == NOW - timedelta(days=730)  # komplettes Fenster
+    assert day_call[2] == DAY_START  # ab start_date
     daily_rows = [r for r in _log_rows(storage) if r["job"] == "daily"]
     assert {(r["timeframe"], r["mode"]) for r in daily_rows} == {
         ("1Day", "full_refresh"),
-        ("1Hour", "incremental"),
+        ("1Hour", "full_refresh"),
     }
 
 
+def test_full_refresh_always_starts_at_start_date(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
+    """Kein rollierendes Fenster: Auch Jahre später wird die komplette Historie bereinigt."""
+    source = FakeSource()
+    later = NOW + timedelta(days=3 * 365)
+    DataService(config, source, storage, job="daily", clock=lambda: later).daily(
+        ["AAPL"], news=False
+    )
+    starts = {tf: start for _, tf, start, _ in source.bar_calls}
+    assert starts == {Timeframe.DAY: DAY_START, Timeframe.HOUR: HOUR_START}
+
+
+def test_hourly_full_refresh_overwrites_old_hourly_bars(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
+    old = datetime(2026, 11, 3, 15, tzinfo=UTC)
+    storage.upsert_bars(
+        [make_bar("AAPL", old, close=400.0, timeframe=Timeframe.HOUR)], feed="iex", adjustment="all"
+    )
+    _service(config, storage, FakeSource(close=100.0), job="daily").daily(["AAPL"], news=False)
+    assert storage.get_bars("AAPL", Timeframe.HOUR, old, old)[0].close == 100.0
+
+
 def test_daily_without_full_refresh_is_incremental(storage: SQLiteStorage) -> None:
-    config = make_config(data={"daily": {"backfill_days": 730, "full_refresh": False}})
+    config = make_config(data={"daily": {"start_date": "2024-12-01", "full_refresh": False}})
     storage.upsert_bars([make_bar("AAPL", days_ago(1))], feed="iex", adjustment="all")
     source = FakeSource()
     _service(config, storage, source).daily(["AAPL"], news=False)
@@ -157,20 +191,81 @@ def test_news_incremental_with_overlap_and_dedupe(
     service.update_news(["AAPL", "MSFT"], FetchMode.INCREMENTAL)
     assert storage.conn.execute("SELECT COUNT(*) FROM news").fetchone()[0] == 2
     assert service.report.news_inserted == 2  # die geteilte News nur einmal neu
+    # MSFT wurde noch nie selbst abgefragt -> Backfill, obwohl schon eine MSFT-News da ist
+    assert [r["mode"] for r in _log_rows(storage)] == ["backfill", "backfill"]
 
     source.news_calls.clear()
     service.update_news(["AAPL"], FetchMode.INCREMENTAL)
     [(_, start, _)] = source.news_calls
-    assert start == days_ago(1) - NEWS_OVERLAP
+    assert start == NOW - NEWS_OVERLAP  # Ende des letzten erfolgreichen Abrufs
     assert storage.conn.execute("SELECT COUNT(*) FROM news").fetchone()[0] == 2
 
 
-def test_news_first_run_uses_backfill_window(config: AppConfig, storage: SQLiteStorage) -> None:
+def test_news_first_run_starts_at_start_date(config: AppConfig, storage: SQLiteStorage) -> None:
     source = FakeSource()
     _service(config, storage, source).update_news(["SPY"], FetchMode.INCREMENTAL)
     [(_, start, _)] = source.news_calls
-    assert start == NOW - timedelta(days=30)
+    assert start == NEWS_START
     assert _log_rows(storage)[0]["mode"] == "backfill"
+
+
+def test_news_without_articles_continues_from_last_fetch(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
+    """SPY hat nie News: Der zweite Lauf darf nicht wieder ab start_date laden."""
+    source = FakeSource()
+    _service(config, storage, source).update_news(["SPY"], FetchMode.INCREMENTAL)
+    later = NOW + timedelta(minutes=30)
+    DataService(config, source, storage, job="t", clock=lambda: later).update_news(
+        ["SPY"], FetchMode.INCREMENTAL
+    )
+    assert [c[1] for c in source.news_calls] == [NEWS_START, NOW - NEWS_OVERLAP]
+    assert [r["mode"] for r in _log_rows(storage)] == ["backfill", "incremental"]
+
+
+def test_failed_news_fetch_does_not_advance(config: AppConfig, storage: SQLiteStorage) -> None:
+    source = FakeSource()
+    source.fail_symbols = {"SPY"}
+    _service(config, storage, source).update_news(["SPY"], FetchMode.INCREMENTAL)
+    source.fail_symbols = set()
+    _service(config, storage, source).update_news(["SPY"], FetchMode.INCREMENTAL)
+    assert [c[1] for c in source.news_calls] == [NEWS_START, NEWS_START]
+
+
+def test_news_backfill_mode_ignores_previous_fetches(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
+    source = FakeSource()
+    service = _service(config, storage, source)
+    service.update_news(["SPY"], FetchMode.INCREMENTAL)
+    service.update_news(["SPY"], FetchMode.BACKFILL)
+    assert [c[1] for c in source.news_calls] == [NEWS_START, NEWS_START]
+
+
+# ------------------------------------------------------------------ start_date
+
+
+def test_start_date_is_required_for_bars() -> None:
+    with pytest.raises(ValueError, match="start_date"):
+        make_config(data={"daily": {"full_refresh": True}})
+
+
+def test_old_backfill_days_rejected_with_hint(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "data:\n  daily:\n    backfill_days: 730\n    full_refresh: true\n"
+        "watchlist:\n  - symbol: AAPL\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match=r"data\.daily\.backfill_days .*start_date"):
+        load_config(cfg)
+
+
+def test_repo_config_is_valid() -> None:
+    """Die mitgelieferte config.yaml muss zum aktuellen Schema passen."""
+    config = load_config(Path(__file__).parent.parent / "config.yaml")
+    assert config.data.daily.full_refresh
+    assert config.data.hourly.full_refresh
 
 
 def test_end_delay_minutes(storage: SQLiteStorage) -> None:

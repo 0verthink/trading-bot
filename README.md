@@ -23,7 +23,7 @@ src/bot/
     repository.py           Repository-Interfaces (Protocols)
     sqlite.py               SQLite-Implementierung (Upserts)
     migrations.py           Runner für versionierte Migrationen (.sql oder .py)
-    sql/sqlite/             001_initial.sql, 002_bars_trade_date.py, 003_market_calendar.sql
+    sql/sqlite/             001_initial.sql … 004_fetch_log_lookup.sql
   broker/                   abstraktes Broker-Interface + Paper-only-Sperre
   strategies/ agents/ risk/ Platzhalter mit README
 deploy/systemd/             Service- und Timer-Units
@@ -38,7 +38,7 @@ Voraussetzung: [uv](https://docs.astral.sh/uv/). Python 3.12 installiert uv bei 
 uv sync                      # venv + Abhängigkeiten
 cp .env.example .env         # Paper-Keys eintragen (Alpaca Dashboard -> Paper Account -> API Keys)
 uv run bot migrate           # legt data/bot.db an
-uv run bot backfill          # erster Komplett-Load (2 J. Tageskerzen, 30 T. Stunden, 30 T. News)
+uv run bot backfill          # erster Komplett-Load ab data.*.start_date (Kerzen + News)
 uv run bot status            # Überblick
 ```
 
@@ -50,7 +50,7 @@ Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
 |---|---|---|
 | `bot backfill` | Tageskerzen, Stundenkerzen und News: komplettes Fenster laden (Upsert) | einmalig bzw. manuell |
 | `bot fetch` | Stundenkerzen + News **inkrementell**. Prüft anhand des gespeicherten Marktkalenders, ob der Markt offen ist (inkl. Feiertagen, verkürzten Tagen und 15 Min. Kulanz nach Schluss). Sonst nur ein `skipped`-Eintrag. `--force` umgeht die Prüfung. | alle 30 Min. während der Handelszeit |
-| `bot daily` | Marktkalender aktualisieren, Tageskerzen **Full Refresh** (komplette 2 Jahre neu laden und überschreiben), Stundenkerzen + News inkrementell | täglich nach Börsenschluss |
+| `bot daily` | Marktkalender aktualisieren, Tages- und Stundenkerzen **Full Refresh** (ab `start_date` neu laden und überschreiben), News inkrementell | täglich nach Börsenschluss |
 | `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
 | `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
 | `bot backup [--keep 14]` | konsistente Sicherung nach `data/backups/` (SQLite-Backup-API), alte Sicherungen rotieren | täglich per Timer |
@@ -90,7 +90,7 @@ Der View `bars_with_session` enthält alle Spalten von `bars` plus `session` und
 
 ### Marktkalender
 
-`market_calendar` enthält alle Handelstage im gesamten Backfill-Zeitraum (2 Jahre) **plus 12 Monate im Voraus** (`market.calendar_days_ahead`). Tage ohne Eintrag sind Wochenenden oder Feiertage. `bot backfill` und `bot daily` schreiben den kompletten Zeitraum jedes Mal neu, mit einem einzigen Request (`fetch_log.kind = 'calendar'`). Dadurch kommen Korrekturen von Alpaca automatisch an, etwa kurzfristig angesetzte Schließtage. In die DB kommen nur echte Kalenderdaten, nie geratene Zeiten.
+`market_calendar` enthält alle Handelstage ab dem frühesten `data.*.start_date` **plus 12 Monate im Voraus** (`market.calendar_days_ahead`). Tage ohne Eintrag sind Wochenenden oder Feiertage. `bot backfill` und `bot daily` schreiben den kompletten Zeitraum jedes Mal neu, mit einem einzigen Request (`fetch_log.kind = 'calendar'`). Dadurch kommen Korrekturen von Alpaca automatisch an, etwa kurzfristig angesetzte Schließtage. In die DB kommen nur echte Kalenderdaten, nie geratene Zeiten.
 
 `bot fetch` entscheidet anhand dieses Kalenders, ob gerade Handelszeit ist. Die Reihenfolge:
 1. gespeicherter Kalender (Normalfall, kein API-Aufruf)
@@ -113,13 +113,13 @@ WHERE s.symbol = 'NVDA' ORDER BY n.created_at DESC LIMIT 10;
 
 ### Warum ein täglicher Full Refresh?
 
-Mit `adjustment: all` (bzw. `split`/`dividend`) bereinigt Alpaca bei jedem Split oder jeder Dividende **die komplette Historie**. Würde man nur ab `MAX(ts)` nachladen, lägen alte unbereinigte und neue bereinigte Kurse gemischt in der DB. Deshalb lädt `bot daily` die Tageskerzen jedes Mal komplett neu und überschreibt sie per Upsert. Bei 25 Symbolen und 2 Jahren sind das nur wenige Requests. Im `fetch_log` steht dafür `mode = full_refresh`.
+Mit `adjustment: all` (bzw. `split`/`dividend`) bereinigt Alpaca bei jedem Split oder jeder Dividende **die komplette Historie**. Würde man nur ab `MAX(ts)` nachladen, lägen alte unbereinigte und neue bereinigte Kurse gemischt in der DB. Deshalb lädt `bot daily` Tages- und Stundenkerzen jedes Mal ab `data.*.start_date` komplett neu und überschreibt sie per Upsert. Im `fetch_log` steht dafür `mode = full_refresh`.
 
-Stundenkerzen laden inkrementell (`data.hourly.full_refresh: false`). Hinweis: Splittet ein Wert, sind auch die Stundenkerzen der letzten 30 Tage betroffen. Wer das vermeiden will, setzt `data.hourly.full_refresh: true` (ca. 25 × 30 Tage Stundenkerzen, ebenfalls nur wenige Requests).
+Das Startdatum ist **fest**, kein rollierendes Fenster. Mit einem Fenster („letzte 730 Tage“) fielen ältere Kerzen aus dem Refresh heraus, blieben aber in der DB. Nach dem nächsten Split lägen dann wieder unbereinigte und bereinigte Kurse nebeneinander. Wer `start_date` später setzt, hat genau dieses Problem für die Kerzen davor. Wer es früher setzt, lässt danach einmal `bot backfill` laufen.
 
 ### Inkrementelle Logik
 
-Pro Symbol und Timeframe wird ab der letzten gespeicherten Kerze **minus eine Kerze** geladen. Die Überlappung korrigiert eine Kerze, die beim letzten Lauf noch nicht fertig war. Symbole ohne Daten bekommen automatisch einen Backfill. Bei News wird ab der jüngsten gespeicherten News des Symbols minus 1 Stunde geladen. Duplikate verhindert der Primärschlüssel auf der News-ID.
+Pro Symbol und Timeframe wird ab der letzten gespeicherten Kerze **minus eine Kerze** geladen. Die Überlappung korrigiert eine Kerze, die beim letzten Lauf noch nicht fertig war. Symbole ohne Daten bekommen automatisch einen Backfill. News werden nie bereinigt und laufen deshalb auch in `bot daily` inkrementell: ab dem Ende des letzten **erfolgreichen** Abrufs dieser Ticker laut `fetch_log`, minus 1 Stunde. Ein fehlgeschlagener Abruf zählt nicht, so entstehen keine Lücken. Symbole ohne eigene News (SPY) werden nicht bei jedem Lauf neu geladen. Gibt es keinen solchen Abruf (neues Symbol, geänderte `news_aliases`), folgt ein Backfill ab `start_date`. Die jüngste gespeicherte News zählt bewusst nicht: Sie kann aus dem Abruf eines anderen Symbols stammen. Duplikate verhindert der Primärschlüssel auf der News-ID.
 
 ## Konfiguration
 

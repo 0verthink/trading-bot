@@ -309,6 +309,13 @@ class SQLiteStorage:
         ).fetchone()
         return from_db(row[0]) if row and row[0] else None
 
+    def last_ok_range_end(self, kind: str, symbols: Sequence[str]) -> datetime | None:
+        row = self.conn.execute(
+            "SELECT MAX(range_end) FROM fetch_log WHERE kind = ? AND symbols = ? AND status = ?",
+            (kind, ",".join(symbols), str(FetchStatus.OK)),
+        ).fetchone()
+        return from_db(row[0]) if row and row[0] else None
+
     # ---------------------------------------------------------------- status
 
     def summary(self) -> dict[str, Any]:

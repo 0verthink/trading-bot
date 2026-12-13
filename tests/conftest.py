@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -87,6 +88,19 @@ class FakeSource:
         return [
             n for n in self.news if set(symbols) & set(n.symbols) and start <= n.created_at <= end
         ]
+
+
+@pytest.fixture(autouse=True)
+def _reset_root_logger() -> Iterator[None]:
+    """CLI-Tests rufen setup_logging auf; dessen Handler sollen nicht in andere Tests wirken."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    for handler in root.handlers:
+        if handler not in handlers:
+            handler.close()
+    root.handlers[:] = handlers
+    root.setLevel(level)
 
 
 @pytest.fixture

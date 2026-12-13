@@ -125,8 +125,8 @@ EOF
 fi
 
 step "Erster Lauf über systemd (testet auch die Sandbox-Einstellungen)"
-# bot daily auf einer leeren DB = kompletter Backfill (Kalender, 2 J. Tageskerzen, 30 T. Stunden,
-# 30 T. News). Auf einer bestehenden DB ist es das normale Tages-Update.
+# bot daily auf einer leeren DB = kompletter Backfill ab data.*.start_date (Kalender, Kerzen,
+# News). Auf einer bestehenden DB ist es das normale Tages-Update.
 if ! systemctl start bot-daily.service; then
     systemctl status bot-daily.service --no-pager -l || true
     # Ausgabe erst einsammeln: "journalctl | grep -q" kann mit pipefail an SIGPIPE scheitern

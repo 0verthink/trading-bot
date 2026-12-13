@@ -1,12 +1,22 @@
 """Abruflogik: Was fehlt? -> abrufen -> per Upsert speichern -> fetch_log schreiben.
 
+Jede Datenart hat ein festes `start_date` (config `data.*.start_date`), kein rollierendes Fenster.
+
 Modi pro Timeframe:
-- BACKFILL:     komplettes Fenster (backfill_days) laden, z. B. beim ersten Lauf.
-- FULL_REFRESH: komplettes Fenster neu laden und überschreiben. Nötig für Tageskerzen mit
-                adjustment != raw, weil Alpaca bei Splits/Dividenden die ganze Historie ändert.
+- BACKFILL:     ab start_date bis jetzt laden, z. B. beim ersten Lauf.
+- FULL_REFRESH: ab start_date bis jetzt neu laden und überschreiben. Nötig bei adjustment != raw,
+                weil Alpaca bei Splits/Dividenden die ganze Historie ändert, auch die der
+                Stundenkerzen. Da start_date fest ist, wird immer die gesamte gespeicherte
+                Historie bereinigt.
 - INCREMENTAL:  ab der letzten gespeicherten Kerze (minus eine Kerze Überlappung, damit eine
                 beim letzten Lauf noch unfertige Kerze korrigiert wird). Symbole ohne Daten
                 bekommen automatisch einen Backfill.
+
+News werden nie bereinigt und laufen daher immer inkrementell: ab dem Ende des letzten
+erfolgreichen Abrufs genau dieser Ticker (fetch_log) minus 1 h Überlappung. So entsteht keine
+Lücke, und Symbole ohne News (z. B. SPY) werden nicht bei jedem Lauf komplett neu geladen.
+Ändern sich die News-Aliase eines Symbols, gibt es für die neue Ticker-Kombination noch keinen
+Abruf -> Backfill ab start_date.
 """
 
 from __future__ import annotations
@@ -76,7 +86,7 @@ class DataService:
         return self.report
 
     def daily(self, symbols: Sequence[str], *, news: bool = True) -> RunReport:
-        """Nach Börsenschluss: Tageskerzen (standardmäßig Full Refresh), Stunden inkrementell."""
+        """Nach Börsenschluss: Kerzen je nach `full_refresh` neu geladen oder inkrementell."""
         self.sync_calendar()
         for tf in (Timeframe.DAY, Timeframe.HOUR):
             mode = (
@@ -104,7 +114,7 @@ class DataService:
     # -------------------------------------------------------------- calendar
 
     def sync_calendar(self) -> None:
-        """Marktkalender speichern: gesamter Backfill-Zeitraum + `calendar_days_ahead` Tage.
+        """Marktkalender speichern: ab dem frühesten start_date + `calendar_days_ahead` Tage.
 
         Genutzt vom View bars_with_session und von `bot fetch` (Ist gerade Handelszeit?).
         Es wird immer das ganze Fenster neu geschrieben (ein Request): Ein ausgefallener Abruf heilt
@@ -115,10 +125,9 @@ class DataService:
         if self.calendar is None:
             return
         now = self.clock()
-        data = self.config.data
-        start = now - timedelta(days=max(data.daily.backfill_days, data.hourly.backfill_days))
-        end = now + timedelta(days=self.config.market.calendar_days_ahead)
         tz = self.config.market.tz
+        start = self.config.data.earliest_start(tz)
+        end = now + timedelta(days=self.config.market.calendar_days_ahead)
         log_id = self.storage.log_start(
             FetchLogEntry(self.job, "calendar", FetchMode.FULL_REFRESH, [], None, start, end)
         )
@@ -145,8 +154,7 @@ class DataService:
         self, timeframe: Timeframe, mode: FetchMode, symbols: Sequence[str]
     ) -> list[tuple[FetchMode, datetime, list[str]]]:
         """Liefert (Modus, Start, Symbole)-Gruppen. Öffentlich, damit testbar."""
-        end = self._window_end()
-        window_start = end - timedelta(days=self._tf_cfg(timeframe).backfill_days)
+        window_start = self._tf_cfg(timeframe).start(self.config.market.tz)
         if mode is not FetchMode.INCREMENTAL:
             return [(mode, window_start, list(symbols))]
 
@@ -205,18 +213,25 @@ class DataService:
 
     def update_news(self, symbols: Sequence[str], mode: FetchMode) -> None:
         end = self._window_end()
-        window_start = end - timedelta(days=self.config.data.news.backfill_days)
+        window_start = self.config.data.news.start(self.config.market.tz)
         for symbol in symbols:
-            latest = self.storage.latest_news_ts(symbol) if mode is FetchMode.INCREMENTAL else None
+            query = self.config.news_query_symbols(symbol)
+            # Maßgeblich ist nur der eigene erfolgreiche Abruf (auch ein leerer), nicht die
+            # jüngste News: Die kann aus dem Abruf eines anderen Symbols stammen, das ältere
+            # News dieses Symbols wären dann nie geladen worden.
+            known = (
+                self.storage.last_ok_range_end("news", query)
+                if mode is FetchMode.INCREMENTAL
+                else None
+            )
             symbol_mode: FetchMode
-            if latest is None:
+            if known is None:
                 symbol_mode = FetchMode.BACKFILL if mode is FetchMode.INCREMENTAL else mode
                 start = window_start
             else:
                 symbol_mode = FetchMode.INCREMENTAL
-                start = max(latest - NEWS_OVERLAP, window_start)
+                start = max(known - NEWS_OVERLAP, window_start)
 
-            query = self.config.news_query_symbols(symbol)
             log_id = self.storage.log_start(
                 FetchLogEntry(self.job, "news", symbol_mode, query, None, start, end)
             )

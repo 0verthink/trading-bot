@@ -164,15 +164,15 @@ def test_is_regular_hours_flag(storage: SQLiteStorage) -> None:
 # ------------------------------------------------------------- calendar sync
 
 
-def test_service_syncs_calendar_backfill_window_plus_year(storage: SQLiteStorage) -> None:
+def test_service_syncs_calendar_from_earliest_start_plus_year(storage: SQLiteStorage) -> None:
     calendar = FakeCalendar([_session(date(2026, 12, 3)), _session(date(2026, 12, 4))])
     service = DataService(
         make_config(), FakeSource(), storage, job="daily", calendar=calendar, clock=lambda: NOW
     )
     service.daily(["AAPL"], news=False)
 
-    # 730 Tage zurück (Tageskerzen-Backfill) bis 365 Tage voraus
-    assert calendar.calls == [(date(2024, 12, 4), date(2027, 12, 4))]
+    # ab dem frühesten start_date (Tageskerzen, Standard 2024-12-01) bis 365 Tage voraus
+    assert calendar.calls == [(date(2024, 12, 1), date(2027, 12, 4))]
     assert storage.conn.execute("SELECT COUNT(*) FROM market_calendar").fetchone()[0] == 2
     row = storage.conn.execute(
         "SELECT kind, mode, status, rows FROM fetch_log WHERE kind = 'calendar'"
