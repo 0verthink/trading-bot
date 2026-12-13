@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from bot.models import Bar, FetchLogEntry, FetchStatus, NewsItem, Timeframe, TradingSession
+from bot.models import (
+    Bar,
+    FetchLogEntry,
+    FetchLogRecord,
+    FetchStatus,
+    NewsItem,
+    Timeframe,
+    TradingSession,
+)
 from bot.storage.migrations import migrate
 from bot.storage.repository import UpsertResult
 from bot.timeutil import MARKET_TZ, from_db, to_db, trade_date, utcnow
@@ -270,6 +278,36 @@ class SQLiteStorage:
                 "WHERE id = ?",
                 (to_db(utcnow()), str(status), rows, error, log_id),
             )
+
+    def fetch_log_since(self, since: datetime) -> list[FetchLogRecord]:
+        return [
+            FetchLogRecord(
+                id=r["id"],
+                job=r["job"],
+                kind=r["kind"],
+                timeframe=Timeframe(r["timeframe"]) if r["timeframe"] else None,
+                status=FetchStatus(r["status"]),
+                symbols=r["symbols"],
+                started_at=from_db(r["started_at"]),
+                finished_at=from_db(r["finished_at"]) if r["finished_at"] else None,
+                error=r["error"],
+            )
+            for r in self.conn.execute(
+                "SELECT id, job, kind, timeframe, status, symbols, started_at, finished_at, error "
+                "FROM fetch_log WHERE started_at >= ? ORDER BY id",
+                (to_db(since),),
+            )
+        ]
+
+    def last_finished(
+        self, job: str, kind: str, timeframe: Timeframe | None, status: FetchStatus
+    ) -> datetime | None:
+        row = self.conn.execute(
+            "SELECT MAX(finished_at) FROM fetch_log WHERE job = ? AND kind = ? "
+            "AND timeframe IS ? AND status = ?",
+            (job, kind, str(timeframe) if timeframe else None, str(status)),
+        ).fetchone()
+        return from_db(row[0]) if row and row[0] else None
 
     # ---------------------------------------------------------------- status
 

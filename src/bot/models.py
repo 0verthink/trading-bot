@@ -65,6 +65,21 @@ class TradingSession:
     close: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class FetchLogRecord:
+    """Gespeicherter fetch_log-Eintrag (gelesen, z. B. für `bot check`)."""
+
+    id: int
+    job: str
+    kind: str
+    timeframe: Timeframe | None
+    status: FetchStatus
+    symbols: str
+    started_at: datetime
+    finished_at: datetime | None
+    error: str | None
+
+
 @dataclass(slots=True)
 class FetchLogEntry:
     job: str

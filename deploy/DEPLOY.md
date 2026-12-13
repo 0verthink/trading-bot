@@ -12,7 +12,7 @@ Die Anleitung geht von einem **frischen, unprivilegierten Debian-12-Container** 
 | `/opt/trading-bot/logs` | `bot.log` (rotierend, 5 × 5 MB) | `bot:bot`, `750` |
 | `/usr/local/bin/uv` | uv, Version fest gepinnt | |
 | `/usr/local/bin/trading-bot` | Wrapper: führt die CLI als Benutzer `bot` aus | |
-| `/etc/systemd/system/bot-*.{service,timer}` | Units für fetch, daily, backup, dazu `bot-notify@.service` | |
+| `/etc/systemd/system/bot-*.{service,timer}` | Units für fetch, daily, backup, check, dazu `bot-notify@.service` | |
 
 Der Dienst läuft als Systembenutzer `bot` **ohne Login-Shell und ohne Home-Verzeichnis**. Code und Python kann er nicht verändern, schreiben darf er nur in `data/` und `logs/` (`ProtectSystem=strict`).
 
@@ -142,13 +142,13 @@ Was das Skript im Einzelnen tut:
 5. Rechte setzen: Code `root:root`; `data/`, `data/backups/`, `logs/` → `bot:bot 750`; `.env` → `bot:bot 600`
 6. Wrapper `/usr/local/bin/trading-bot`, `bot migrate`
 7. `systemd-analyze calendar '… America/New_York'` prüfen, Units nach `/etc/systemd/system`, `daemon-reload`
-8. nur mit Keys: erster Lauf, dann `systemctl enable --now bot-fetch.timer bot-daily.timer bot-backup.timer`
+8. nur mit Keys: erster Lauf, dann `systemctl enable --now bot-fetch.timer bot-daily.timer bot-backup.timer bot-check.timer`
 
 Das Skript ist idempotent und kann jederzeit erneut laufen.
 
 ## 5. Fehlermeldungen per ntfy
 
-Jeder Dienst (`bot-fetch`, `bot-daily`, `bot-backup`) hat `OnFailure=bot-notify@%n.service`. Endet ein Lauf mit Exit ≠ 0, Timeout oder Absturz, startet systemd `bot-notify@<unit>.service`. Das ruft `bot notify <unit>` auf und schickt eine Push-Nachricht mit Ergebnis, Exit-Status und den letzten 20 Journal-Zeilen **genau dieses Laufs** (über `MONITOR_INVOCATION_ID`, ab systemd 251).
+Jeder Dienst (`bot-fetch`, `bot-daily`, `bot-backup`, `bot-check`) hat `OnFailure=bot-notify@%n.service`. Endet ein Lauf mit Exit ≠ 0, Timeout oder Absturz, startet systemd `bot-notify@<unit>.service`. Das ruft `bot notify <unit>` auf und schickt eine Push-Nachricht mit Ergebnis, Exit-Status und den letzten 20 Journal-Zeilen **genau dieses Laufs** (über `MONITOR_INVOCATION_ID`, ab systemd 251).
 
 **Einrichten:**
 
@@ -178,6 +178,25 @@ Gut zu wissen:
 - Ist der Container aus oder ohne Netz, kommt **keine** Meldung (kein Totmannschalter).
 
 ## 6. Prüfen, ob alles läuft
+
+Automatisch: `bot-check.timer` ruft täglich um 18:30 New York `bot check` auf. Bei einem Problem gibt es eine ntfy-Meldung mit den FEHLER-Zeilen. Von Hand:
+
+```bash
+trading-bot check                           # eine Zeile pro Prüfung: OK / FEHLER / ÜBERSPRUNGEN
+```
+
+| Prüfung | FEHLER, wenn … |
+|---|---|
+| `fetch_log` | in den letzten 24 h ein Eintrag mit `error` steht oder ein Lauf seit über 1 h `running` ist |
+| `tageskerzen` | ein Symbol keine Tageskerze für den letzten abgeschlossenen Handelstag hat (heute erst ab 17:30 New York) |
+| `stundenkerzen` | an einem Handelstag ab 2 h nach Eröffnung ein Symbol keine Kerze seit Eröffnung hat |
+| `daily-lauf` | der letzte erfolgreiche `daily` vor dem Schluss des letzten Handelstags lag |
+| `sicherung` | die neueste Datei in `data/backups/` älter als 26 h ist |
+| `kalender` | `market_calendar` nicht mindestens 30 Tage in die Zukunft reicht |
+
+Ein einzelner Fehler eines `fetch`-Laufs wird also zweimal gemeldet: sofort per `OnFailure` und abends noch einmal von `bot check`.
+
+Weitere Befehle:
 
 ```bash
 trading-bot status                          # Datenbestand, Kalender, letzte 10 Abrufe (fetch_log)
@@ -285,5 +304,6 @@ Hast du `config.yaml` auf dem Server geändert (z. B. die Watchlist), bricht `gi
 | `APIError … 401/403` | Keys falsch, oder Live- statt Paper-Keys |
 | `LiveTradingNotAllowedError` | `alpaca.trading_base_url` zeigt auf den Live-Endpoint. Gewollt gesperrt. |
 | Timer laufen „zur falschen Zeit“ | `systemctl list-timers` zeigt Lokalzeit. Mit `systemd-analyze calendar 'Mon..Fri *-*-* 09:30:00 America/New_York'` vergleichen. |
+| `bot check`: `tageskerzen` FEHLER nach Feiertag/Neustart | `trading-bot daily` von Hand, danach `trading-bot check`. Steht der Tag nicht im Kalender (`nicht im gespeicherten Marktkalender`), lädt `daily` ihn nach. |
 | Keine ntfy-Meldung trotz Fehler | `journalctl -u 'bot-notify@*' -n 50`. `NTFY_URL fehlt` → in `.env` eintragen; `HTTP 403` → Topic geschützt, `NTFY_TOKEN` prüfen |
 | `database is locked` | Ein manueller Lauf parallel zu einem Timer. Die Jobs warten bis zu 30 s, danach den Lauf einfach wiederholen. |

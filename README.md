@@ -8,7 +8,8 @@ Ruft für eine Watchlist von US-Aktien regelmäßig **Kursdaten** (Tages- und St
 config.yaml                 Watchlist (inkl. Benchmarks), Feed, Zeitfenster, Pfade
 .env                        ALPACA_API_KEY / ALPACA_SECRET_KEY, NTFY_URL (nie committen)
 src/bot/
-  cli.py                    Einstieg: bot migrate | backfill | fetch | daily | status | backup | notify
+  cli.py                    Einstieg: bot migrate | backfill | fetch | daily | status | backup | check | notify
+  health.py                 Prüfungen für `bot check` (nur DB + Sicherungsordner)
   config.py                 YAML + .env, validiert mit Pydantic
   models.py                 eigene Modelle (Bar, NewsItem, …), unabhängig vom SDK
   retry.py                  Backoff mit Jitter (429, 5xx, Netzwerkfehler)
@@ -53,6 +54,7 @@ Teilmengen zum Testen: `uv run bot backfill --symbols AAPL,MSFT --no-news`
 | `bot status` | Zeilen pro Timeframe, Zeitraum, News-Anzahl, letzte 10 `fetch_log`-Einträge | jederzeit |
 | `bot migrate` | Schema-Migrationen anwenden (passiert sonst automatisch) | nach Updates |
 | `bot backup [--keep 14]` | konsistente Sicherung nach `data/backups/` (SQLite-Backup-API), alte Sicherungen rotieren | täglich per Timer |
+| `bot check` | Prüft: Fehler oder hängende Läufe in `fetch_log` (24 h), Tageskerzen aller Symbole bis zum letzten abgeschlossenen Handelstag, Stundenkerzen von heute (an Handelstagen ab 2 h nach Eröffnung), letzter erfolgreicher `daily` nach Schluss, neueste Sicherung < 26 h, Kalender ≥ 30 Tage voraus. Exit 1 bei einem FEHLER. Braucht keine API-Keys. | täglich 18:30 per Timer |
 | `bot notify <unit>` | Fehlermeldung per ntfy mit den letzten Journal-Zeilen der Unit. Braucht `NTFY_URL` in `.env`, aber keine gültige `config.yaml`. `--test` schickt eine Probenachricht. | automatisch über `bot-notify@.service` |
 
 Exit-Code 1, wenn ein Abruf fehlgeschlagen ist. Andere Symbole/Batches laufen trotzdem weiter, und systemd zeigt den Lauf als fehlgeschlagen an. Im Container löst das per `OnFailure=` eine ntfy-Meldung aus.
@@ -146,7 +148,7 @@ Schritt-für-Schritt-Anleitung: **[deploy/DEPLOY.md](deploy/DEPLOY.md)**. Die Ei
 - Code unter `/opt/trading-bot` (root-eigen)
 - uv und Python 3.12 unter `/opt`
 - `.env` mit `chmod 600`
-- systemd-Units für fetch, daily und backup, dazu `bot-notify@.service` für Fehlermeldungen per ntfy
+- systemd-Units für fetch, daily, backup und check, dazu `bot-notify@.service` für Fehlermeldungen per ntfy
 - Wrapper `trading-bot status`
 
 Alle Daten liegen in **`/opt/trading-bot/data`**: die DB plus tägliche konsistente Snapshots in `data/backups/`, erzeugt von `bot backup`. Dieses Verzeichnis sichern.
@@ -156,6 +158,7 @@ Alle Daten liegen in **`/opt/trading-bot/data`**: die DB plus tägliche konsiste
 | `bot-fetch.timer` | Mo–Fr 09:30, 10:00 … 16:00 | `bot fetch` |
 | `bot-daily.timer` | Mo–Fr 17:00 | `bot daily` |
 | `bot-backup.timer` | täglich 18:00 | `bot backup --keep 14` |
+| `bot-check.timer` | täglich 18:30 | `bot check` (bei Fehler ntfy-Meldung) |
 
 ### Timer und Zeitzonen
 

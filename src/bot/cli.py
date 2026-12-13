@@ -6,6 +6,7 @@ fetch     Intraday: Stundenkerzen + News inkrementell, nur während der Handelsz
 daily     Nach Börsenschluss: Tageskerzen Full Refresh, Stunden + News inkrementell
 status    Überblick über den Datenbestand und die letzten Abrufe
 backup    Konsistente Sicherung der DB nach <db-Ordner>/backups (behält die letzten 14)
+check     Prüft Vollständigkeit/Aktualität der Daten und Sicherungen, Exit 1 bei Problemen
 notify    Fehlermeldung per ntfy (aufgerufen von bot-notify@.service), --test für eine Probe
 """
 
@@ -48,6 +49,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--dir", type=Path, default=None, help="Zielverzeichnis (Standard: <db-Ordner>/backups)"
     )
     backup.add_argument("--keep", type=int, default=14, help="Anzahl aufzubewahrender Sicherungen")
+    check = sub.add_parser("check", help="Datenbestand und Sicherungen prüfen")
+    check.add_argument(
+        "--backup-dir", type=Path, default=None, help="Sicherungen (Standard: <db-Ordner>/backups)"
+    )
     notify = sub.add_parser("notify", help="Fehlermeldung per ntfy senden")
     target = notify.add_mutually_exclusive_group(required=True)
     target.add_argument(
@@ -138,9 +143,13 @@ def _run_data_job(args: argparse.Namespace, config: AppConfig) -> int:
     return 1 if report.failed else 0
 
 
+def _default_backup_dir(config: AppConfig) -> Path:
+    return config.storage.sqlite_path.parent / "backups"
+
+
 def _backup(config: AppConfig, target_dir: Path | None, keep: int) -> int:
     db_path = config.storage.sqlite_path
-    target_dir = target_dir or db_path.parent / "backups"
+    target_dir = target_dir or _default_backup_dir(config)
     target = target_dir / f"{db_path.stem}-{utcnow():%Y%m%dT%H%M%SZ}.db"
     storage = open_storage(config.storage, config.market.tz)
     try:
@@ -152,6 +161,25 @@ def _backup(config: AppConfig, target_dir: Path | None, keep: int) -> int:
     for path in old:
         path.unlink()
         log.info("Alte Sicherung gelöscht: %s", path.name)
+    return 0
+
+
+def _check(config: AppConfig, backup_dir: Path | None) -> int:
+    from bot.health import CheckStatus, run_checks
+
+    storage = open_storage(config.storage, config.market.tz)
+    try:
+        results = run_checks(config, storage, utcnow(), backup_dir or _default_backup_dir(config))
+    finally:
+        storage.close()
+    for r in results:
+        level = logging.ERROR if r.status is CheckStatus.FAILED else logging.INFO
+        log.log(level, "%-12s %-13s %s", r.status, r.name, r.detail)
+    failed = [r.name for r in results if r.status is CheckStatus.FAILED]
+    if failed:
+        log.error("Prüfung fehlgeschlagen: %s", ", ".join(failed))
+        return 1
+    log.info("Alle Prüfungen bestanden")
     return 0
 
 
@@ -189,6 +217,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.command == "backup":
         return _backup(config, args.dir, args.keep)
+    if args.command == "check":
+        return _check(config, args.backup_dir)
     if args.command == "status":
         storage = open_storage(config.storage, config.market.tz)
         try:

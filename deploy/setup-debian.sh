@@ -17,7 +17,7 @@ set -euo pipefail
 APP_DIR=/opt/trading-bot
 BOT_USER=bot
 UV_VERSION=0.13.10
-TIMERS=(bot-fetch.timer bot-daily.timer bot-backup.timer)
+TIMERS=(bot-fetch.timer bot-daily.timer bot-backup.timer bot-check.timer)
 
 export UV_PYTHON_INSTALL_DIR="$APP_DIR/.python"   # Python unter /opt statt im Home-Verzeichnis
 export UV_PYTHON_PREFERENCE=only-managed           # Debian 12 hat nur Python 3.11
@@ -147,7 +147,8 @@ cat <<EOF
 Prüfen:
     trading-bot status                                  # Datenbestand + letzte Abrufe
     systemctl list-timers 'bot-*'                       # nächste Läufe
-    journalctl -u bot-fetch -u bot-daily -u bot-backup --since today
+    trading-bot check                                   # Datenbestand + Sicherungen prüfen
+    journalctl -u bot-fetch -u bot-daily -u bot-backup -u bot-check --since today
     journalctl -u 'bot-*' -p warning --since -24h       # nur Warnungen/Fehler
 
 Sichern: $APP_DIR/data  (DB + tägliche Snapshots in data/backups)

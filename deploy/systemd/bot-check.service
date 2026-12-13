@@ -1,0 +1,26 @@
+[Unit]
+Description=Trading-Bot: Datenbestand und Sicherungen prüfen
+# Holt der Container nach einem Neustart daily/backup nach, erst danach prüfen
+# (wirkt nur, wenn deren Start-Jobs gleichzeitig in der Warteschlange stehen).
+After=bot-daily.service bot-backup.service
+# Bei Fehlschlag (Exit ≠ 0: mindestens eine Prüfung FEHLER) Meldung per ntfy
+OnFailure=bot-notify@%n.service
+
+[Service]
+Type=oneshot
+User=bot
+Group=bot
+WorkingDirectory=/opt/trading-bot
+Environment=BOT_CONFIG=/opt/trading-bot/config.yaml
+# Neue Dateien (DB, Logs, Sicherungen) nur für bot lesbar
+UMask=0027
+ExecStart=/opt/trading-bot/.venv/bin/bot check
+TimeoutStartSec=5min
+
+# Härtung: Code, venv und Python unter /opt/trading-bot sind root-eigen und read-only.
+# Schreibzugriff auf data/ braucht SQLite im WAL-Modus auch zum Lesen; logs/ für bot.log.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/trading-bot/data /opt/trading-bot/logs

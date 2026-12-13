@@ -1,0 +1,13 @@
+[Unit]
+Description=Trading-Bot: tägliche Prüfung (18:30 New York, nach daily und backup)
+
+[Timer]
+# Auch am Wochenende, damit eine fehlende Sicherung oder ein veralteter Kalender auffällt.
+OnCalendar=*-*-* 18:30:00 America/New_York
+AccuracySec=1min
+# War der Container aus, wird die Prüfung beim nächsten Start nachgeholt.
+Persistent=true
+Unit=bot-check.service
+
+[Install]
+WantedBy=timers.target

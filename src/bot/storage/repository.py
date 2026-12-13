@@ -11,7 +11,15 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from bot.models import Bar, FetchLogEntry, FetchStatus, NewsItem, Timeframe, TradingSession
+from bot.models import (
+    Bar,
+    FetchLogEntry,
+    FetchLogRecord,
+    FetchStatus,
+    NewsItem,
+    Timeframe,
+    TradingSession,
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,16 @@ class FetchLogRepository(Protocol):
     def log_finish(
         self, log_id: int, status: FetchStatus, rows: int | None = None, error: str | None = None
     ) -> None: ...
+
+    def fetch_log_since(self, since: datetime) -> list[FetchLogRecord]:
+        """Alle Einträge, die ab `since` gestartet wurden, älteste zuerst."""
+        ...
+
+    def last_finished(
+        self, job: str, kind: str, timeframe: Timeframe | None, status: FetchStatus
+    ) -> datetime | None:
+        """Ende des jüngsten Eintrags mit diesem Job/Kind/Timeframe und Status."""
+        ...
 
 
 class Storage(BarRepository, NewsRepository, CalendarRepository, FetchLogRepository, Protocol):
