@@ -12,6 +12,11 @@ Modi pro Timeframe:
                 beim letzten Lauf noch unfertige Kerze korrigiert wird). Symbole ohne Daten
                 bekommen automatisch einen Backfill.
 
+Kerzen werden in Zeitblöcken von höchstens einem Kalenderjahr (UTC) abgefragt, je Block ein
+eigener fetch_log-Eintrag. Alpaca liefert IEX-Stundenkerzen nur etwa einen Monat pro Seite;
+ein Full Refresh über mehrere Jahre sind über 1000 Seiten. Schlägt ein Block fehl, wird nur
+dieser wiederholt, nicht die ganze Historie.
+
 News werden nie bereinigt und laufen daher immer inkrementell: ab dem Ende des letzten
 erfolgreichen Abrufs genau dieser Ticker (fetch_log) minus 1 h Überlappung. So entsteht keine
 Lücke, und Symbole ohne News (z. B. SPY) werden nicht bei jedem Lauf komplett neu geladen.
@@ -24,7 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from bot.config import AppConfig, TimeframeConfig
 from bot.data.market_calendar import SessionSource
@@ -54,6 +59,20 @@ class RunReport:
 def _batches(items: Sequence[str], size: int) -> Iterator[list[str]]:
     for i in range(0, len(items), size):
         yield list(items[i : i + size])
+
+
+def year_chunks(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    """[start, end] an Jahresgrenzen (01.01. 00:00 UTC) teilen. Grenzen gehören zu beiden
+    Blöcken; die doppelt gelieferte Kerze überschreibt sich per Upsert selbst."""
+    chunks = []
+    lo = start
+    while True:
+        boundary = datetime(lo.astimezone(UTC).year + 1, 1, 1, tzinfo=UTC)
+        if boundary >= end:
+            chunks.append((lo, end))
+            return chunks
+        chunks.append((lo, boundary))
+        lo = boundary
 
 
 class DataService:
@@ -180,15 +199,20 @@ class DataService:
     def update_bars(self, timeframe: Timeframe, mode: FetchMode, symbols: Sequence[str]) -> None:
         end = self._window_end()
         feed, adjustment = self.config.alpaca.feed, self.config.alpaca.adjustment
-        for group_mode, start, group in self.plan_bar_requests(timeframe, mode, symbols):
-            for chunk in _batches(group, self.config.data.bars_batch_size):
-                entry = FetchLogEntry(self.job, "bars", group_mode, chunk, timeframe, start, end)
+        for group_mode, group_start, group in self.plan_bar_requests(timeframe, mode, symbols):
+            for chunk, (start, stop) in (
+                (c, r)
+                for c in _batches(group, self.config.data.bars_batch_size)
+                for r in year_chunks(group_start, end)
+            ):
+                entry = FetchLogEntry(self.job, "bars", group_mode, chunk, timeframe, start, stop)
                 log_id = self.storage.log_start(entry)
                 try:
-                    bars = self.source.get_bars(chunk, timeframe, start, end)
+                    bars = self.source.get_bars(chunk, timeframe, start, stop)
                     result = self.storage.upsert_bars(bars, feed=feed, adjustment=adjustment)
                 except Exception as exc:
-                    self._fail(log_id, f"bars {timeframe} {group_mode} {','.join(chunk)}", exc)
+                    what = f"bars {timeframe} {group_mode} {start.date()}–{stop.date()}"
+                    self._fail(log_id, f"{what} {','.join(chunk)}", exc)
                     continue
                 self.storage.log_finish(log_id, FetchStatus.OK, rows=result.total)
                 self.report.bars_inserted += result.inserted
@@ -201,7 +225,7 @@ class DataService:
                     result.inserted,
                     result.updated,
                     start.date(),
-                    end.date(),
+                    stop.date(),
                 )
                 empty = set(chunk) - {b.symbol for b in bars}
                 if empty and group_mode is not FetchMode.INCREMENTAL:

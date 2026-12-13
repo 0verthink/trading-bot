@@ -29,14 +29,19 @@ data:
   # gespeicherte Historie bereinigt wird.
   # start_date FRÜHER setzen: danach einmal `bot backfill` (News holt nur der Backfill nach).
   # start_date SPÄTER setzen: ältere Daten bleiben in der DB, werden aber nicht mehr bereinigt.
+  # IEX-Historie bei Alpaca beginnt am 2020-07-27 (geprüft 13.12.2026), davor gibt es nichts.
   daily:
-    start_date: 2024-12-01
+    start_date: 2020-07-27
     full_refresh: true          # `bot daily` lädt ab start_date komplett neu (Upsert)
   hourly:
-    start_date: 2026-11-01
-    full_refresh: true          # auch Stundenkerzen werden bei Splits rückwirkend bereinigt
+    start_date: 2020-07-27
+    # Auch Stundenkerzen werden bei Splits rückwirkend bereinigt. Kosten: ca. 200 Requests pro
+    # Jahr Historie bei jedem `bot daily` (Alpaca liefert ~1 Monat pro Seite), ~130 Requests/min.
+    full_refresh: true
   news:
-    start_date: 2026-11-01      # News werden nie bereinigt -> immer inkrementell
+    # Alpaca hat News erst ab 2026-04-29 (geprüft 13.12.2026). Unklar, ob das Archiv rollierend
+    # ist; deshalb alles Verfügbare sichern. News werden nie bereinigt -> immer inkrementell.
+    start_date: 2026-04-01
   # Wie viele Symbole pro Kurs-Request gebündelt werden
   bars_batch_size: 25
   # Optionaler Abstand von "jetzt" für das Ende des Abfragezeitraums.

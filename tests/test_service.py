@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from bot.config import AppConfig, ConfigError, load_config
-from bot.data.service import NEWS_OVERLAP, DataService
-from bot.models import FetchMode, Timeframe
+from bot.data.service import NEWS_OVERLAP, DataService, year_chunks
+from bot.models import Bar, FetchMode, Timeframe
 from bot.storage.sqlite import SQLiteStorage
 from tests.conftest import NOW, FakeSource, days_ago, make_bar, make_config, make_news
 
@@ -131,8 +132,10 @@ def test_full_refresh_always_starts_at_start_date(
     DataService(config, source, storage, job="daily", clock=lambda: later).daily(
         ["AAPL"], news=False
     )
-    starts = {tf: start for _, tf, start, _ in source.bar_calls}
-    assert starts == {Timeframe.DAY: DAY_START, Timeframe.HOUR: HOUR_START}
+    first = {tf: min(c[2] for c in source.bar_calls if c[1] is tf) for tf in Timeframe}
+    assert first == {Timeframe.DAY: DAY_START, Timeframe.HOUR: HOUR_START}
+    last = {tf: max(c[3] for c in source.bar_calls if c[1] is tf) for tf in Timeframe}
+    assert last == {Timeframe.DAY: later, Timeframe.HOUR: later}
 
 
 def test_hourly_full_refresh_overwrites_old_hourly_bars(
@@ -161,7 +164,8 @@ def test_batches_respect_batch_size(storage: SQLiteStorage) -> None:
     _service(config, storage, source).update_bars(
         Timeframe.DAY, FetchMode.BACKFILL, ["AAPL", "MSFT", "SPY"]
     )
-    assert [c[0] for c in source.bar_calls] == [["AAPL", "MSFT"], ["SPY"]]
+    # je Batch drei Jahresblöcke (2024, 2025, 2026)
+    assert [c[0] for c in source.bar_calls] == [["AAPL", "MSFT"]] * 3 + [["SPY"]] * 3
 
 
 def test_error_is_logged_and_other_batches_continue(storage: SQLiteStorage) -> None:
@@ -172,10 +176,10 @@ def test_error_is_logged_and_other_batches_continue(storage: SQLiteStorage) -> N
     service.update_bars(Timeframe.DAY, FetchMode.BACKFILL, ["AAPL", "MSFT", "SPY"])
 
     rows = _log_rows(storage)
-    assert [r["status"] for r in rows] == ["ok", "error", "ok"]
-    assert "API kaputt" in str(rows[1]["error"])
+    assert [r["status"] for r in rows] == ["ok"] * 3 + ["error"] * 3 + ["ok"] * 3
+    assert "API kaputt" in str(rows[3]["error"])
     assert service.report.failed
-    assert len(service.report.errors) == 1
+    assert len(service.report.errors) == 3
     symbols = {r[0] for r in storage.conn.execute("SELECT DISTINCT symbol FROM bars")}
     assert symbols == {"AAPL", "SPY"}
 
@@ -272,7 +276,7 @@ def test_end_delay_minutes(storage: SQLiteStorage) -> None:
     config = make_config(data={"end_delay_minutes": 16})
     source = FakeSource()
     _service(config, storage, source).update_bars(Timeframe.DAY, FetchMode.BACKFILL, ["AAPL"])
-    end: datetime = source.bar_calls[0][3]
+    end: datetime = source.bar_calls[-1][3]
     assert end == NOW - timedelta(minutes=16)
 
 
@@ -330,3 +334,57 @@ def test_news_alias_validation() -> None:
                 {"symbol": "XYZ", "news_aliases": ["GOOG"]},
             ]
         )
+
+
+# ------------------------------------------------------------------ Jahresblöcke
+
+
+def test_year_chunks_split_at_new_year_utc() -> None:
+    start = datetime(2024, 12, 1, 5, tzinfo=UTC)
+    assert year_chunks(start, NOW) == [
+        (start, datetime(2025, 1, 1, tzinfo=UTC)),
+        (datetime(2025, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)),
+        (datetime(2026, 1, 1, tzinfo=UTC), NOW),
+    ]
+
+
+def test_year_chunks_within_one_year() -> None:
+    start = NOW - timedelta(hours=3)
+    assert year_chunks(start, NOW) == [(start, NOW)]
+
+
+def test_year_chunks_end_exactly_on_boundary() -> None:
+    start = datetime(2025, 6, 1, tzinfo=UTC)
+    boundary = datetime(2026, 1, 1, tzinfo=UTC)
+    assert year_chunks(start, boundary) == [(start, boundary)]
+
+
+class _FailingYearSource(FakeSource):
+    """Schlägt nur für Anfragen fehl, die im Jahr 2025 beginnen."""
+
+    def get_bars(
+        self, symbols: Sequence[str], timeframe: Timeframe, start: datetime, end: datetime
+    ) -> list[Bar]:
+        if start.year == 2025:
+            self.bar_calls.append((list(symbols), timeframe, start, end))
+            raise RuntimeError("Timeout auf Seite 180")
+        return super().get_bars(symbols, timeframe, start, end)
+
+
+def test_failed_year_chunk_does_not_stop_other_chunks(
+    config: AppConfig, storage: SQLiteStorage
+) -> None:
+    service = _service(config, storage, _FailingYearSource())
+    service.update_bars(Timeframe.DAY, FetchMode.FULL_REFRESH, ["AAPL"])
+
+    rows = _log_rows(storage)
+    assert [(r["range_start"][:4], r["status"]) for r in rows] == [
+        ("2024", "ok"),
+        ("2025", "error"),
+        ("2026", "ok"),
+    ]
+    assert service.report.errors == [
+        "bars 1Day full_refresh 2025-01-01–2026-01-01 AAPL: RuntimeError: Timeout auf Seite 180"
+    ]
+    years = {r[0] for r in storage.conn.execute("SELECT DISTINCT substr(ts, 1, 4) FROM bars")}
+    assert years == {"2024", "2026"}

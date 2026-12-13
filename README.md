@@ -117,6 +117,8 @@ Mit `adjustment: all` (bzw. `split`/`dividend`) bereinigt Alpaca bei jedem Split
 
 Das Startdatum ist **fest**, kein rollierendes Fenster. Mit einem Fenster („letzte 730 Tage“) fielen ältere Kerzen aus dem Refresh heraus, blieben aber in der DB. Nach dem nächsten Split lägen dann wieder unbereinigte und bereinigte Kurse nebeneinander. Wer `start_date` später setzt, hat genau dieses Problem für die Kerzen davor. Wer es früher setzt, lässt danach einmal `bot backfill` laufen.
 
+Kosten: Die IEX-Historie bei Alpaca beginnt am 27.07.2020. Tageskerzen ab dann sind nur 5 Requests. Stundenkerzen liefert Alpaca nur etwa einen Monat pro Seite, das sind rund 200 Requests pro Jahr Historie bei jedem `bot daily` (gemessen ca. 130 Requests/min, Limit 200/min). Deshalb fragt der Bot Kerzen in Blöcken von höchstens einem Kalenderjahr ab, mit je einem eigenen `fetch_log`-Eintrag. Schlägt ein Block fehl, wird nur dieser wiederholt.
+
 ### Inkrementelle Logik
 
 Pro Symbol und Timeframe wird ab der letzten gespeicherten Kerze **minus eine Kerze** geladen. Die Überlappung korrigiert eine Kerze, die beim letzten Lauf noch nicht fertig war. Symbole ohne Daten bekommen automatisch einen Backfill. News werden nie bereinigt und laufen deshalb auch in `bot daily` inkrementell: ab dem Ende des letzten **erfolgreichen** Abrufs dieser Ticker laut `fetch_log`, minus 1 Stunde. Ein fehlgeschlagener Abruf zählt nicht, so entstehen keine Lücken. Symbole ohne eigene News (SPY) werden nicht bei jedem Lauf neu geladen. Gibt es keinen solchen Abruf (neues Symbol, geänderte `news_aliases`), folgt ein Backfill ab `start_date`. Die jüngste gespeicherte News zählt bewusst nicht: Sie kann aus dem Abruf eines anderen Symbols stammen. Duplikate verhindert der Primärschlüssel auf der News-ID.
